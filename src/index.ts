@@ -196,6 +196,7 @@ import {
     private _heartbeatTimeoutTimer: number | null = null;
     private _awaitingHeartbeatPong = false;
     private _loginPromptShown = false;
+    private _openedConnections = 0;
     private _reconnectAttempts = 0;
     private pendingConnectAddress: string | null = null;
     private _snapshotRequestSequence = 0;
@@ -330,6 +331,7 @@ import {
           return;
         }
         wasOpened = true;
+        this._openedConnections += 1;
         this.hideLoginPrompt();
         console.debug('WebSocket connection established.');
         this.clearReconnectTimer();
@@ -405,7 +407,10 @@ import {
     // Reconnecting continues in the background, so logging in from another tab
     // is enough to bring this page back to life.
     private async promptForLoginIfRequired(): Promise<void> {
-      if (this._loginPromptShown || !await fetchLoginRequired() || this.ws?.readyState === WebSocket.OPEN) {
+      const openedConnections = this._openedConnections;
+      const loginRequired = await fetchLoginRequired();
+      // The answer is outdated if a connection has succeeded in the meantime.
+      if (!loginRequired || this._loginPromptShown || openedConnections !== this._openedConnections) {
         return;
       }
       this._loginPromptShown = true;
