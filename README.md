@@ -49,6 +49,27 @@ Access the webapp from the Signal K Webapps menu by selecting "Signalk-onvif-cam
 - Disconnect
 - Hide/show controls
 
+- If the browser loses its connection while the camera is moving, the plugin
+  stops the camera
+
+## Security
+
+The plugin follows the security settings of the Signal K server. When security
+is enabled:
+
+| User level           | View cameras | Control PTZ, change profile |
+| -------------------- | ------------ | --------------------------- |
+| Not logged in        | No           | No                          |
+| Read only            | Yes (\*)     | No                          |
+| Read/write and admin | Yes (\*)     | Yes                         |
+
+"Allow readonly access" in the server's security settings gives visitors who are
+not logged in the same access as read-only users. PTZ commands are authorized
+like PUT requests, so access control lists for `sensors.camera.ptz.*` apply.
+
+(\*) Signal K servers older than 2.31 restrict plugin HTTP routes, and thereby
+camera images, to admin users.
+
 ## PTZ PUT API
 
 For external plugins or apps, PTZ can also be controlled through Signal K's

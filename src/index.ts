@@ -1,4 +1,5 @@
 import { $, DomCollection } from './dom';
+import { fetchLoginRequired } from './auth';
 import { buildConnectRequest, hasSelectableAddress } from './connect';
 import {
   buildDiscoveryOptions,
@@ -194,6 +195,7 @@ import {
     private _heartbeatTimer: number | null = null;
     private _heartbeatTimeoutTimer: number | null = null;
     private _awaitingHeartbeatPong = false;
+    private _loginPromptShown = false;
     private _reconnectAttempts = 0;
     private pendingConnectAddress: string | null = null;
     private _snapshotRequestSequence = 0;
@@ -320,12 +322,15 @@ import {
       const wsScheme = location.protocol === 'https:' ? 'wss' : 'ws';
       const url = wsScheme + '://' + location.host + '/plugins/signalk-onvif-camera/ws';
       const socket = new WebSocket(url);
+      let wasOpened = false;
       this.ws = socket;
 
       socket.onopen = () => {
         if (this.ws !== socket) {
           return;
         }
+        wasOpened = true;
+        this.hideLoginPrompt();
         console.debug('WebSocket connection established.');
         this.clearReconnectTimer();
         this.clearHeartbeatTimeout();
@@ -340,6 +345,10 @@ import {
         this.sendRequest('startDiscovery');
       };
       socket.onclose = (_event: CloseEvent) => {
+        // Browsers do not reveal why an upgrade was refused, so ask the server.
+        if (!wasOpened) {
+          void this.promptForLoginIfRequired();
+        }
         if (this.ws === socket) {
           this.ws = null;
         }
@@ -391,6 +400,24 @@ import {
           }
         }
       };
+    }
+
+    // Reconnecting continues in the background, so logging in from another tab
+    // is enough to bring this page back to life.
+    private async promptForLoginIfRequired(): Promise<void> {
+      if (this._loginPromptShown || !await fetchLoginRequired() || this.ws?.readyState === WebSocket.OPEN) {
+        return;
+      }
+      this._loginPromptShown = true;
+      this.showMessageModal('Login required', 'Log in to Signal K to view and control cameras.');
+      this.el.mdl_msg.find('.login-link').show();
+    }
+
+    private hideLoginPrompt(): void {
+      if (this._loginPromptShown) {
+        this._loginPromptShown = false;
+        this.el.mdl_msg.modal('hide');
+      }
     }
 
     private ensureWebSocketConnection(): void {
@@ -823,6 +850,7 @@ import {
     private showMessageModal(title: string, message: string): void {
       this.el.mdl_msg.find('.modal-title').text(title);
       this.el.mdl_msg.find('.modal-message').text(message);
+      this.el.mdl_msg.find('.login-link').hide();
       showBootstrapModal(this.el.mdl_msg);
     }
 

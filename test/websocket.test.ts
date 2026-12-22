@@ -1,17 +1,18 @@
 /**
  * Tests for WebSocket message handling and handler dispatch
  *
- * The plugin attaches a ws.Server to app.server. We mock ws at module level,
- * capture the 'connection' handler, and exercise all message-dispatch paths.
+ * We mock ws at module level, complete upgrades with a mock socket, and exercise
+ * all message-dispatch paths. Authentication is covered end to end, without
+ * mocks, in ws-security.test.ts.
  */
 
-import type { ConnectionHandler, CreatePlugin, JsonRecord, MockApp, MockSocket, PluginLike } from './test-types';
+import type { CreatePlugin, JsonRecord, MockApp, MockSocket, PluginLike } from './test-types';
 
 const { EventEmitter } = require('events') as typeof import('events');
 
 type MockServerEmitter = InstanceType<typeof EventEmitter>;
 
-let mockConnectionHandler: ConnectionHandler | null = null;
+let mockServer: MockServerEmitter;
 const mockWsClose = jest.fn();
 const mockStartProbe = jest.fn<Promise<Array<{ xaddrs: string[]; name: string }>>, [string?]>().mockResolvedValue([]);
 const mockStopProbe = jest.fn<Promise<void>, []>().mockResolvedValue(undefined);
@@ -44,16 +45,10 @@ interface MockOnvifDeviceState {
 
 jest.mock('ws', () => {
   class MockWsServer {
-    public on = jest.fn((event: string, handler: ConnectionHandler) => {
-      if (event === 'connection') {
-        mockConnectionHandler = handler;
-      }
-    });
     public close = mockWsClose;
     public handleUpgrade = jest.fn((_req: unknown, socket: MockSocket, _head: unknown, cb: (socket: MockSocket) => void) => {
       cb(socket);
     });
-    public emit = jest.fn();
   }
 
   return {
@@ -140,16 +135,13 @@ function makeSocket(): MockSocket {
   socket.send = jest.fn();
   socket.close = jest.fn();
   socket.terminate = jest.fn();
+  socket.ping = jest.fn();
   return socket;
 }
 
-function connectSocket(request: JsonRecord = { url: '/plugins/signalk-onvif-camera/ws' }): MockSocket {
+function connectSocket(): MockSocket {
   const socket = makeSocket();
-  const handler = mockConnectionHandler;
-  if(!handler) {
-    throw new Error('WebSocket connection handler was not registered');
-  }
-  handler(socket, request);
+  mockServer.emit('upgrade', { url: '/plugins/signalk-onvif-camera/ws', headers: {} }, socket, Buffer.alloc(0));
   return socket;
 }
 
@@ -165,11 +157,9 @@ function lastSent(socket: MockSocket): JsonRecord {
 describe('WebSocket message handling', () => {
   let plugin: PluginLike;
   let mockApp: MockApp;
-  let mockServer: MockServerEmitter;
 
   beforeEach(() => {
     jest.resetModules();
-    mockConnectionHandler = null;
     mockWsClose.mockReset();
     mockStartProbe.mockReset();
     mockStartProbe.mockResolvedValue([]);
@@ -184,7 +174,6 @@ describe('WebSocket message handling', () => {
       setProviderStatus: jest.fn(),
       debug: jest.fn(),
       handleMessage: jest.fn(),
-      get: jest.fn(),
       server: mockServer,
       getDataDirPath: jest.fn(() => '/tmp/test-signalk')
     };
@@ -205,68 +194,12 @@ describe('WebSocket message handling', () => {
     );
   });
 
-  test('should register a connection handler on ws.Server', () => {
-    expect(mockConnectionHandler).toBeInstanceOf(Function);
-  });
-
-  test('should reject unauthorized websocket upgrades before connection', () => {
-    const WS = require('ws') as { Server: jest.Mock };
-    const serverInstance = WS.Server.mock.results[0].value as {
-      handleUpgrade: jest.Mock;
-    };
-    const socket = {
-      write: jest.fn(),
-      destroy: jest.fn()
-    };
-
-    const securityStrategy = {
-      shouldAllowRequest: jest.fn<boolean, [unknown, unknown?]>(() => false)
-    };
-    mockApp.securityStrategy = securityStrategy;
-    mockServer.emit('upgrade', { url: '/plugins/signalk-onvif-camera/ws' }, socket, Buffer.alloc(0));
-
-    expect(securityStrategy.shouldAllowRequest).toHaveBeenCalled();
-    expect(serverInstance.handleUpgrade).not.toHaveBeenCalled();
-    expect(socket.write).toHaveBeenCalledWith(expect.stringContaining('401 Unauthorized'));
-    expect(socket.destroy).toHaveBeenCalled();
-  });
-
-  test('should reject PTZ commands when websocket request lacks WRITE permission', async () => {
-    mockApp.securityStrategy = {
-      shouldAllowRequest: jest.fn<boolean, [unknown, unknown?]>((_request, permission) => permission === 'READ')
-    };
-
-    const socket = connectSocket();
-    sendMessage(socket, {
-      method: 'ptzMove',
-      params: { address: '10.0.0.5', speed: { x: 0.5, y: 0, z: 0 }, timeout: 10 }
-    });
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
-
-    expect(mockApp.securityStrategy.shouldAllowRequest).toHaveBeenCalledWith(expect.anything(), 'WRITE');
-    expect(lastSent(socket)).toEqual({
-      id: 'ptzMove',
-      error: 'Unauthorized'
-    });
-  });
-
-  test('should reject connect when websocket request lacks WRITE permission', async () => {
-    mockApp.securityStrategy = {
-      shouldAllowRequest: jest.fn<boolean, [unknown, unknown?]>((_request, permission) => permission === 'READ')
-    };
-
-    const socket = connectSocket();
-    sendMessage(socket, {
-      method: 'connect',
-      params: { address: '10.0.0.20' }
-    });
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
-
-    expect(mockApp.securityStrategy.shouldAllowRequest).toHaveBeenCalledWith(expect.anything(), 'WRITE');
-    expect(lastSent(socket)).toEqual({
-      id: 'connect',
-      error: 'Unauthorized'
-    });
+  test('ignores upgrades for other endpoints', () => {
+    const socket = makeSocket();
+    const listeners = socket.listenerCount('error');
+    mockServer.emit('upgrade', { url: '/signalk/v1/stream', headers: {} }, socket, Buffer.alloc(0));
+    expect(socket.listenerCount('error')).toBe(listeners);
+    expect(socket.listenerCount('message')).toBe(0);
   });
 
   describe('invalid JSON', () => {

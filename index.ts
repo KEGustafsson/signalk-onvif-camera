@@ -25,9 +25,10 @@ SOFTWARE.
 'use strict';
 
 import type { IncomingMessage } from 'http';
-import type { Socket } from 'net';
 
+import type { SecurityStrategyLike } from './lib/signalk-security';
 import type { DeviceInformation, OnvifDeviceLike, OnvifDiscoveryDevice, ProfileInfo, SnapshotResponse, StreamInfo, UnknownRecord } from './lib/types';
+import type { PluginWebSocketServerLike, UpgradeServerLike, WsEndpoint } from './lib/ws-endpoint';
 
 const onvif = require('./lib/node-onvif') as {
   startProbe(ipAddress?: string): Promise<OnvifDiscoveryDevice[]>;
@@ -42,11 +43,11 @@ const { validateDeviceAddress, validatePTZCommand } = require('./lib/utils/valid
   validateDeviceAddress(address: unknown): string;
   validatePTZCommand(params: UnknownRecord): UnknownRecord;
 };
+const { isWsWriteAllowed } = require('./lib/signalk-security') as typeof import('./lib/signalk-security');
+const { openWsEndpoint } = require('./lib/ws-endpoint') as typeof import('./lib/ws-endpoint');
 
 type TimerHandle = ReturnType<typeof setTimeout>;
-type WsSocket = import('ws').default;
-type WsServer = import('ws').Server;
-type WsPermission = 'READ' | 'WRITE';
+type WsSocket = import('ws').WebSocket;
 
 interface CameraConfig {
   name: string;
@@ -106,7 +107,7 @@ interface PluginDefinition {
   description: string;
   start(options: PluginOptions, restartPlugin?: unknown): void;
   stop(): void;
-  _routesRegistered?: boolean;
+  registerWithRouter(router: PluginRouterLike): void;
   uiSchema: PluginUiSchema;
   schema: {
     type: 'object';
@@ -116,13 +117,16 @@ interface PluginDefinition {
   };
 }
 
-interface AppServerLike {
-  on(event: 'upgrade', listener: (request: IncomingMessage, socket: Socket, head: Buffer) => void): unknown;
-  removeListener(event: 'upgrade', listener: (request: IncomingMessage, socket: Socket, head: Buffer) => void): unknown;
+type RouteHandler = (req: HttpRequestLike, res: HttpResponseLike) => void;
+
+interface RouteRegistrarLike {
+  get(path: string, handler: RouteHandler): unknown;
 }
 
-interface SecurityStrategyLike {
-  shouldAllowRequest(req: HttpRequestLike, permission: string): boolean;
+// The router passed to registerWithRouter(). Recent servers let a plugin declare
+// which user level a route needs; without that, plugin routes are admin-only.
+interface PluginRouterLike extends RouteRegistrarLike {
+  access?(level: 'readonly' | 'readwrite'): RouteRegistrarLike;
 }
 
 // Signal K PUT handler contract. A handler returns a synchronous result, or
@@ -146,14 +150,14 @@ type PutHandler = (
 
 interface PluginApp {
   debug(...args: unknown[]): void;
-  get?(path: string, handler: (req: HttpRequestLike, res: HttpResponseLike) => void): void;
   handleMessage?(pluginId: string, delta: UnknownRecord): void;
   registerPutHandler?(context: string, path: string, handler: PutHandler, source?: string): void;
+  registerWebSocket?(path: string): PluginWebSocketServerLike;
   securityStrategy?: SecurityStrategyLike;
-  server?: AppServerLike | null;
+  server?: UpgradeServerLike | null;
 }
 
-function hasUpgradeListenerServer(server: PluginApp['server']): server is AppServerLike {
+function hasUpgradeListenerServer(server: PluginApp['server']): server is UpgradeServerLike {
   return Boolean(
     server
     && typeof server.on === 'function'
@@ -161,12 +165,10 @@ function hasUpgradeListenerServer(server: PluginApp['server']): server is AppSer
   );
 }
 
-// SignalK plugins have no documented API for reaching the underlying
-// http.Server to hook the 'upgrade' event — this is how the server's own
-// WebSocket interface does it (see signalk-server's interfaces/ws.ts), so
-// it's the only way to run our own noServer-mode WS endpoint alongside
-// SignalK's without the ws library's default listener conflicting with it.
-// Read via a computed key rather than a direct property access.
+// Servers without app.registerWebSocket() have no documented API for receiving
+// WebSocket upgrades. There, the only way to run an endpoint alongside Signal K's
+// own is to listen on the underlying http.Server, as the server's own WebSocket
+// interface does. Read via a computed key because it is not part of the API.
 const HTTP_SERVER_PROPERTY = 'server' as const;
 function getPluginHttpServer(pluginApp: PluginApp): PluginApp[typeof HTTP_SERVER_PROPERTY] {
   return pluginApp[HTTP_SERVER_PROPERTY];
@@ -186,9 +188,6 @@ interface HttpResponseLike {
   socket?: {
     setNoDelay(noDelay: boolean): void;
   } | null;
-  status?(code: number): {
-    json(payload: UnknownRecord): void;
-  };
 }
 
 type WsMethodId =
@@ -377,6 +376,19 @@ function getSnapshotContentType(result: SnapshotResponse): string {
   return Array.isArray(contentType) ? (contentType[0] || 'image/jpeg') : 'image/jpeg';
 }
 
+function rawDataToString(data: import('ws').RawData): string {
+  if (Array.isArray(data)) {
+    return Buffer.concat(data).toString('utf8');
+  }
+  return Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.from(data).toString('utf8');
+}
+
+function sendWsError(conn: WsSocket, error: string): void {
+  if (conn.readyState === WebSocket.OPEN) {
+    conn.send(JSON.stringify({ error }));
+  }
+}
+
 function sendWsResponse<TResult>(conn: WsSocket, response: WsResponse<TResult>): void {
   if (conn.readyState === WebSocket.OPEN) {
     conn.send(JSON.stringify(response));
@@ -392,9 +404,14 @@ function resolvePublicFilePath(fileName: string): string {
   return path.join(__dirname, '..', 'public', fileName);
 }
 
+// Base Signal K path under which cameras are published.
+const CAMERA_BASE_PATH = 'sensors.camera';
+
 // Base Signal K path under which the PTZ PUT command handlers are registered.
 // External clients target `${PTZ_PUT_BASE_PATH}.move|stop|home`.
-const PTZ_PUT_BASE_PATH = 'sensors.camera.ptz';
+const PTZ_PUT_BASE_PATH = `${CAMERA_BASE_PATH}.ptz`;
+
+const DEFAULT_PTZ_TIMEOUT_SECONDS = 1;
 
 module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   const plugin: PluginDefinition = {
@@ -403,6 +420,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     description: 'Signal K Onvif Camera Interface',
     start() {},
     stop() {},
+    registerWithRouter() {},
     uiSchema: {
       password: {
         'ui:widget': 'password'
@@ -416,8 +434,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     }
   };
   let ipAddress: string | undefined;
-  let wsServer: WsServer | null = null;
-  let upgradeHandler: ((request: IncomingMessage, socket: Socket, head: Buffer) => void) | null = null;
+  let wsEndpoint: WsEndpoint | null = null;
   let userName = '';
   let password = '';
   let autoDiscoveryInterval = 0;
@@ -440,7 +457,8 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   let discoveredDevices: DeviceSummaryMap = {};
   let discoveryRetryTimer: TimerHandle | null = null;
   let discoveryPendingConns: WsSocket[] = [];
-  const activeWsConnections = new Set<WsSocket>();
+  // The WebSocket client whose PTZ move is still running, per camera address.
+  const ptzOperators = new Map<string, { conn: WsSocket; until: number }>();
   const mjpegStreams = new Map<string, { abort: () => void }>(); // Track active MJPEG streams
   const MAX_MJPEG_STREAMS = 10;
   let mjpegStreamCounter = 0;
@@ -512,31 +530,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       app.debug('Failed to write browserdata.json:', getErrorMessage(error));
     }
 
-    // Register HTTP endpoints on SignalK's Express app (only once across restarts)
-    if (!plugin._routesRegistered && typeof app.get === 'function') {
-      app.get('/plugins/signalk-onvif-camera/mjpeg', (req, res) => {
-        if (mjpegStreams.size >= MAX_MJPEG_STREAMS) {
-          if (typeof res.status === 'function') {
-            res.status(503).json({ error: 'Too many active streams' });
-          } else {
-            sendJsonResponse(res, 503, { error: 'Too many active streams' });
-          }
-          return;
-        }
-        handleMjpegStream(req, res, req.query);
-      });
-      app.get('/plugins/signalk-onvif-camera/snapshot', (req, res) => {
-        handleSnapshotRequest(req, res, req.query);
-      });
-      app.get('/plugins/signalk-onvif-camera/api/streams', (req, res) => {
-        handleStreamInfoRequest(req, res, req.query);
-      });
-      app.get('/plugins/signalk-onvif-camera/api/profiles', (req, res) => {
-        handleProfilesRequest(req, res, req.query);
-      });
-      plugin._routesRegistered = true;
-    }
-
     // Register Signal K PUT handlers so external plugins or apps can drive PTZ
     // through the standard Signal K PUT API. External clients issue a PUT to
     //   /signalk/v1/api/vessels/self/sensors/camera/ptz/{move,stop,home}
@@ -553,57 +546,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       app.debug('Onvif Camera PTZ PUT handlers registered');
     }
 
-    // Attach WebSocket server to SignalK's HTTP server.
-    // Close any existing wsServer first to prevent leaks on restart.
-    if (wsServer) {
-      closeActiveWsConnections();
-      wsServer.close();
-      wsServer = null;
-    }
-    const pluginHttpServer = getPluginHttpServer(app);
-    if (upgradeHandler && hasUpgradeListenerServer(pluginHttpServer)) {
-      pluginHttpServer.removeListener('upgrade', upgradeHandler);
-      upgradeHandler = null;
-    }
-    if (hasUpgradeListenerServer(pluginHttpServer)) {
-      // Use noServer mode so we don't interfere with SignalK's own
-      // WebSocket server on the same HTTP server.  With the default
-      // { server } option the ws library adds its own 'upgrade'
-      // listener which can conflict with SignalK's stream endpoint.
-      wsServer = new WebSocket.Server({ noServer: true });
-      const currentWsServer = wsServer;
-      currentWsServer.on('connection', wsServerConnection);
-
-      upgradeHandler = (request, socket, head) => {
-        let url;
-        try {
-          url = new URL(request.url || '/', 'ws://localhost');
-        } catch (e) {
-          socket.destroy();
-          return;
-        }
-        if (url.pathname === '/plugins/signalk-onvif-camera/ws') {
-          if (!isWsAuthorized(request, 'READ')) {
-            try {
-              socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 12\r\n\r\nUnauthorized');
-            } catch (_error) {
-              // Ignore write failures while rejecting unauthorized upgrades.
-            }
-            socket.destroy();
-            return;
-          }
-          currentWsServer.handleUpgrade(request, socket, head, (ws: WsSocket) => {
-            currentWsServer.emit('connection', ws, request);
-          });
-        }
-        // Non-matching paths are left alone for SignalK to handle
-      };
-      pluginHttpServer.on('upgrade', upgradeHandler);
-
-      app.debug('Onvif Camera WebSocket server attached to SignalK server');
-    } else {
-      app.debug('SignalK HTTP server not available - WebSocket disabled');
-    }
+    openWebSocketEndpoint();
 
     // Start auto-discovery timer if configured
     if (autoDiscoveryInterval > 0) {
@@ -739,24 +682,42 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     }, startupDiscoveryDelay * 1000);
   }
 
-  function closeActiveWsConnections(): void {
-    activeWsConnections.forEach((conn) => {
-      try {
-        if (typeof conn.close === 'function') {
-          conn.close();
-        }
-      } catch (_error) {
-        const terminableConn = conn as unknown as { terminate?: () => void };
-        if (typeof terminableConn.terminate === 'function') {
-          try {
-            terminableConn.terminate();
-          } catch (_terminateError) {
-            // Ignore shutdown errors while closing client sockets.
-          }
-        }
+  // Signal K calls this once, before the first start(), so routes survive plugin
+  // restarts. The server authenticates requests before they reach a handler.
+  plugin.registerWithRouter = function (router) {
+    const routes = typeof router.access === 'function' ? router.access('readonly') : router;
+    routes.get('/mjpeg', (req, res) => {
+      if (mjpegStreams.size >= MAX_MJPEG_STREAMS) {
+        sendJsonResponse(res, 503, { error: 'Too many active streams' });
+        return;
       }
+      handleMjpegStream(req, res, req.query);
     });
-    activeWsConnections.clear();
+    routes.get('/snapshot', (req, res) => {
+      handleSnapshotRequest(req, res, req.query);
+    });
+    routes.get('/api/streams', (req, res) => {
+      handleStreamInfoRequest(req, res, req.query);
+    });
+    routes.get('/api/profiles', (req, res) => {
+      handleProfilesRequest(req, res, req.query);
+    });
+  };
+
+  function openWebSocketEndpoint(): void {
+    wsEndpoint?.close();
+    const server = getPluginHttpServer(app);
+    wsEndpoint = openWsEndpoint({
+      pluginId: plugin.id,
+      path: '/ws',
+      registerWebSocket: typeof app.registerWebSocket === 'function'
+        ? (endpointPath) => (app.registerWebSocket as NonNullable<PluginApp['registerWebSocket']>)(endpointPath)
+        : undefined,
+      server: hasUpgradeListenerServer(server) ? server : undefined,
+      getSecurityStrategy: () => app.securityStrategy,
+      onConnection: wsServerConnection
+    });
+    app.debug(wsEndpoint ? 'Onvif Camera WebSocket endpoint is open' : 'SignalK HTTP server not available - WebSocket disabled');
   }
 
   function collectDiscoveryRecipients(primaryConn: WsSocket): WsSocket[] {
@@ -771,6 +732,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
   plugin.stop = function stop() {
     pluginRunning = false;
+    Array.from(ptzOperators.values()).forEach(({ conn }) => stopAbandonedPtzMoves(conn));
     devices = {};
     deviceNames = {};
     discoveredDevices = {};
@@ -796,19 +758,8 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       stream.abort();
     });
     mjpegStreams.clear();
-    closeActiveWsConnections();
-
-    const pluginHttpServer = getPluginHttpServer(app);
-    if (upgradeHandler && hasUpgradeListenerServer(pluginHttpServer)) {
-      pluginHttpServer.removeListener('upgrade', upgradeHandler);
-      upgradeHandler = null;
-    }
-    if (wsServer) {
-      wsServer.close(() => {
-        app.debug('Onvif Camera WebSocket server closed');
-      });
-      wsServer = null;
-    }
+    wsEndpoint?.close();
+    wsEndpoint = null;
   };
 
   plugin.uiSchema = {
@@ -1010,39 +961,23 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     return undefined;
   }
 
-  // Returns false and sends a 401 if SignalK's security strategy rejects the request.
-  // When no security strategy is installed (open/dev mode) all requests are allowed.
-  function isAuthorized(req: HttpRequestLike, res: HttpResponseLike): boolean {
-    if (app.securityStrategy && typeof app.securityStrategy.shouldAllowRequest === 'function') {
-      if (!app.securityStrategy.shouldAllowRequest(req, 'READ')) {
-        res.writeHead(401, { 'Content-Type': 'text/plain' });
-        res.end('Unauthorized');
-        return false;
-      }
-    }
-    return true;
-  }
-
-  function isWsAuthorized(req: IncomingMessage | undefined, permission: WsPermission): boolean {
-    if (app.securityStrategy && typeof app.securityStrategy.shouldAllowRequest === 'function') {
-      if (!req) {
-        return false;
-      }
-      return app.securityStrategy.shouldAllowRequest(req as unknown as HttpRequestLike, permission);
-    }
-    return true;
-  }
-
-  function getWsPermission(method: WsMethodId): WsPermission {
+  // The Signal K path a WebSocket command needs PUT permission for, or null for
+  // commands that only read. Connecting with the configured credentials is how a
+  // client starts viewing, so it is open to read-only users; replacing them is not.
+  function getWsWritePath(method: WsMethodId, params: UnknownRecord): string | null {
     switch (method) {
-      case 'connect':
       case 'ptzMove':
+        return `${PTZ_PUT_BASE_PATH}.move`;
       case 'ptzStop':
+        return `${PTZ_PUT_BASE_PATH}.stop`;
       case 'ptzHome':
+        return `${PTZ_PUT_BASE_PATH}.home`;
       case 'changeProfile':
-        return 'WRITE';
+        return CAMERA_BASE_PATH;
+      case 'connect':
+        return params.user !== undefined || params.pass !== undefined ? CAMERA_BASE_PATH : null;
       default:
-        return 'READ';
+        return null;
     }
   }
 
@@ -1062,8 +997,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
   // MJPEG streaming handler
   function handleMjpegStream(req: HttpRequestLike, res: HttpResponseLike, query: UnknownRecord): void {
-    if (!isAuthorized(req, res)) return;
-
     const address = getQueryString(query, 'address');
     const profileSelection = getProfileSelectionToken(query as ChangeProfileParams);
     if (!address) {
@@ -1194,8 +1127,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
   // Direct snapshot HTTP endpoint
   function handleSnapshotRequest(req: HttpRequestLike, res: HttpResponseLike, query: UnknownRecord): void {
-    if (!isAuthorized(req, res)) return;
-
     const address = getQueryString(query, 'address');
     const profileSelection = getProfileSelectionToken(query as ChangeProfileParams);
     if (!address) {
@@ -1259,8 +1190,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
   // Stream URIs endpoint
   function handleStreamInfoRequest(req: HttpRequestLike, res: HttpResponseLike, query: UnknownRecord): void {
-    if (!isAuthorized(req, res)) return;
-
     const address = getQueryString(query, 'address');
     if (!address) {
       sendJsonResponse(res, 400, { error: 'Missing address parameter' });
@@ -1296,8 +1225,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
   // Profiles endpoint
   function handleProfilesRequest(req: HttpRequestLike, res: HttpResponseLike, query: UnknownRecord): void {
-    if (!isAuthorized(req, res)) return;
-
     const address = getQueryString(query, 'address');
     if (!address) {
       sendJsonResponse(res, 400, { error: 'Missing address parameter' });
@@ -1334,71 +1261,106 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     });
   }
 
-  function wsServerConnection(conn: WsSocket, request?: IncomingMessage): void {
-    activeWsConnections.add(conn);
-    const connWithCloseEvent = conn as WsSocket & {
-      on(event: 'close', listener: () => void): WsSocket;
-    };
-    conn.on('message', (message: import('ws').RawData) => {
+  function wsServerConnection(conn: WsSocket, request: IncomingMessage): void {
+    conn.on('message', (message) => {
+      let parsed: unknown;
       try {
-        const rawMessage = typeof message === 'string'
-          ? message
-          : Array.isArray(message)
-            ? Buffer.concat(message).toString('utf8')
-            : Buffer.isBuffer(message)
-              ? message.toString('utf8')
-              : Buffer.from(message).toString('utf8');
-        const parsed = JSON.parse(rawMessage) as unknown;
-        if (!isRecord(parsed)) {
-          throw new Error('WebSocket payload must be an object');
-        }
-
-        const method = getStringValue(parsed.method);
-        const params = isRecord(parsed.params) ? parsed.params : {};
-        if (isWsMethodId(method) && !isWsAuthorized(request, getWsPermission(method))) {
-          sendWsResponse(conn, { id: method, error: 'Unauthorized' });
-        } else if (method === 'startDiscovery') {
-          startDiscovery(conn);
-        } else if (method === 'ping') {
-          sendWsResponse(conn, { id: 'ping', result: 'pong' });
-        } else if (method === 'connect') {
-          connect(conn, params);
-        } else if (method === 'fetchSnapshot') {
-          fetchSnapshot(conn, params);
-        } else if (method === 'ptzMove') {
-          ptzMove(conn, params);
-        } else if (method === 'ptzStop') {
-          ptzStop(conn, params);
-        } else if (method === 'ptzHome') {
-          ptzHome(conn, params);
-        } else if (method === 'getProfiles') {
-          getProfiles(conn, params);
-        } else if (method === 'changeProfile') {
-          changeProfile(conn, params);
-        } else if (method === 'getStreams') {
-          getStreams(conn, params);
-        } else if (method === 'getDeviceInfo') {
-          getDeviceInfo(conn, params);
-        } else if (conn.readyState === WebSocket.OPEN) {
-          conn.send(JSON.stringify({ error: `Unknown method: ${method || 'undefined'}` }));
-        }
+        parsed = JSON.parse(rawDataToString(message));
       } catch (error) {
         app.debug('Invalid JSON received from WebSocket:', getErrorMessage(error));
-        if (conn.readyState === WebSocket.OPEN) {
-          conn.send(JSON.stringify({ error: 'Invalid JSON format' }));
-        }
+      }
+      if (!isRecord(parsed)) {
+        sendWsError(conn, 'Invalid JSON format');
+        return;
+      }
+
+      const method = getStringValue(parsed.method);
+      if (!isWsMethodId(method)) {
+        sendWsError(conn, `Unknown method: ${method || 'undefined'}`);
+        return;
+      }
+
+      try {
+        handleWsCommand(conn, request, method, isRecord(parsed.params) ? parsed.params : {});
+      } catch (error) {
+        app.debug(`WebSocket command ${method} failed:`, getErrorMessage(error));
+        sendWsResponse(conn, { id: method, error: 'Internal error' });
       }
     });
 
-    connWithCloseEvent.on('close', () => {
-      activeWsConnections.delete(conn);
+    const forgetConnection = (): void => {
       discoveryPendingConns = discoveryPendingConns.filter((pendingConn) => pendingConn !== conn);
+      stopAbandonedPtzMoves(conn);
+    };
+    conn.on('close', forgetConnection);
+    conn.on('error', (error) => {
+      forgetConnection();
+      app.debug('WebSocket error:', error.message);
     });
+  }
 
-    conn.on('error', (error: Error) => {
-      activeWsConnections.delete(conn);
-      discoveryPendingConns = discoveryPendingConns.filter((pendingConn) => pendingConn !== conn);
-      app.debug('WebSocket error:', error.message || error);
+  function handleWsCommand(conn: WsSocket, request: IncomingMessage, method: WsMethodId, params: UnknownRecord): void {
+    const writePath = getWsWritePath(method, params);
+    if (writePath !== null && !isWsWriteAllowed(app.securityStrategy, request, writePath)) {
+      sendWsResponse(conn, { id: method, error: 'Unauthorized' });
+      return;
+    }
+
+    switch (method) {
+      case 'ping':
+        sendWsResponse(conn, { id: 'ping', result: 'pong' });
+        break;
+      case 'startDiscovery':
+        startDiscovery(conn);
+        break;
+      case 'connect':
+        connect(conn, params);
+        break;
+      case 'fetchSnapshot':
+        fetchSnapshot(conn, params);
+        break;
+      case 'ptzMove':
+        ptzMove(conn, params);
+        break;
+      case 'ptzStop':
+        ptzStop(conn, params);
+        break;
+      case 'ptzHome':
+        ptzHome(conn, params);
+        break;
+      case 'getProfiles':
+        getProfiles(conn, params);
+        break;
+      case 'changeProfile':
+        changeProfile(conn, params);
+        break;
+      case 'getStreams':
+        getStreams(conn, params);
+        break;
+      case 'getDeviceInfo':
+        getDeviceInfo(conn, params);
+        break;
+    }
+  }
+
+  // A continuous move runs until it is stopped or times out, and the webapp asks
+  // for long timeouts so that holding a button works. When the client that
+  // started a move disappears (network loss, closed laptop) nobody is left to
+  // release the button, so stop the camera on its behalf.
+  function stopAbandonedPtzMoves(conn: WsSocket): void {
+    ptzOperators.forEach((operator, address) => {
+      if (operator.conn !== conn) {
+        return;
+      }
+      ptzOperators.delete(address);
+      if (Date.now() < operator.until) {
+        app.debug(`The client that started a PTZ move is gone, stopping ${address}`);
+        devices[address]?.ptzStop((error) => {
+          if (error) {
+            app.debug(`Failed to stop ${address}: ${error.message}`);
+          }
+        });
+      }
     });
   }
 
@@ -1860,6 +1822,8 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       });
       return;
     }
+    const timeout = typeof params.timeout === 'number' ? params.timeout : DEFAULT_PTZ_TIMEOUT_SECONDS;
+    ptzOperators.set(address, { conn, until: Date.now() + timeout * 1000 });
     device.ptzMove(params, (error) => {
       const res: WsResponse<boolean> = { id: 'ptzMove' };
       if (error) {
@@ -1899,6 +1863,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       });
       return;
     }
+    ptzOperators.delete(address);
     device.ptzStop((error) => {
       const res: WsResponse<boolean> = { id: 'ptzStop' };
       if (error) {
@@ -1956,6 +1921,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       ProfileToken: profile.token,
       Speed: 1
     };
+    ptzOperators.delete(address);
     ptz.gotoHomePosition(ptzParams, (error, _result) => {
       const res: WsResponse<boolean> = { id: 'ptzHome' };
       if (error) {
@@ -2047,6 +2013,9 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
         callback(readyError || makePutErrorResult('Device not available', 502));
         return;
       }
+      // This caller controls the camera now; its move must outlive the previous
+      // operator's WebSocket connection.
+      ptzOperators.delete(address);
       action(device, (actionError) => {
         if (actionError) {
           callback(makePutErrorResult(getErrorMessage(actionError), 502));

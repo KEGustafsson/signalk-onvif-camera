@@ -127,7 +127,6 @@ describe('PTZ PUT API', () => {
     mockApp = {
       debug: jest.fn(),
       handleMessage: jest.fn(),
-      get: jest.fn(),
       registerPutHandler: jest.fn((_context: string, path: string, handler: PutHandler) => {
         putHandlers[path] = handler;
       }),

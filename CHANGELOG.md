@@ -26,3 +26,8 @@
 - v1.3.0: add PUT-handler-based PTZ API for external plugins/apps
 - v1.3.1: changelog added
 - v1.3.2: changelog included to tarball
+- v1.4.0:
+  - Security: the camera WebSocket now requires a Signal K login when server security is enabled. Previously anyone who could reach the server could view and move cameras. All users should upgrade
+  - Read-only and read/write users can view camera images on servers that support per-route access levels (2.31+)
+  - The camera is stopped when the client that is moving it disconnects
+  - The webapp asks the user to log in when that is required
