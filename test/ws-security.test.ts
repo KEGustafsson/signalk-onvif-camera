@@ -216,18 +216,35 @@ describe('WebSocket endpoint security', () => {
     await expect(crew.request('getProfiles', { address: ADDRESS })).resolves.toHaveProperty('result.current', 'sub');
   });
 
-  test('lets whoever has moved a camera stop it, too', async () => {
+  test('lets a user who may only move cameras stop the movement, but not that of others', async () => {
     startPlugin();
+    security.shouldAllowPut = (_request: unknown, _context: string, _source: unknown, path: string) => path.endsWith('.move');
     const client = await connectAs('crew-token');
+    const other = await connectAs('crew-token');
     await client.request('startDiscovery');
     await client.request('connect', { address: ADDRESS });
-    security.shouldAllowPut = (_request: unknown, _context: string, _source: unknown, path: string) => path.endsWith('.move');
-    await expect(client.request('ptzStop', { address: ADDRESS })).resolves.toMatchObject({ error: 'Unauthorized' });
-    await client.request('ptzMove', { address: ADDRESS, speed: { x: 1 } });
-    await expect(client.request('ptzStop', { address: ADDRESS })).resolves.toMatchObject({ result: true });
-    await expect(client.request('ptzHome', { address: ADDRESS })).resolves.toMatchObject({ error: 'Unauthorized' });
-    // Another client with the same rights has not set anything in motion.
-    await expect((await connectAs('crew-token')).request('ptzStop', { address: ADDRESS })).resolves.toMatchObject({ error: 'Unauthorized' });
+    const move = (mover: Client, timeout = 30): Promise<JsonRecord> => mover.request('ptzMove', { address: ADDRESS, speed: { x: 1 }, timeout });
+    const stop = (stopper: Client): Promise<JsonRecord> => stopper.request('ptzStop', { address: ADDRESS });
+    const unauthorized = { id: 'ptzStop', error: 'Unauthorized' };
+
+    await expect(stop(client)).resolves.toEqual(unauthorized);
+    // The camera accepts whole seconds only.
+    await expect(move(client, 1.5)).resolves.toHaveProperty('error');
+    await expect(stop(client)).resolves.toEqual(unauthorized);
+
+    await move(client);
+    await expect(stop(other)).resolves.toEqual(unauthorized);
+    await move(other);
+    await expect(stop(client)).resolves.toEqual(unauthorized);
+    await expect(stop(other)).resolves.toMatchObject({ result: true });
+    await expect(stop(other)).resolves.toEqual(unauthorized);
+
+    // A button may be released before the camera has answered.
+    camera.latency.ContinuousMove = 100;
+    const moving = move(client);
+    await waitFor(() => camera.pendingActions.has('ContinuousMove'));
+    await expect(stop(client)).resolves.toMatchObject({ result: true });
+    await moving;
   });
 
   test('checks PTZ commands against the same paths as the PUT API', async () => {

@@ -43,6 +43,7 @@ const { validateDeviceAddress, validatePTZCommand } = require('./lib/utils/valid
   validateDeviceAddress(address: unknown): string;
   validatePTZCommand(params: UnknownRecord): UnknownRecord;
 };
+const { CameraMovers } = require('./lib/camera-movers') as typeof import('./lib/camera-movers');
 const { isStillAuthenticated, isWsWriteAllowed } = require('./lib/signalk-security') as typeof import('./lib/signalk-security');
 const { openWsEndpoint } = require('./lib/ws-endpoint') as typeof import('./lib/ws-endpoint');
 const { websocket: { pingInterval: ACCESS_CHECK_INTERVAL_MS } } = require('./lib/config/defaults') as { websocket: { pingInterval: number } };
@@ -457,8 +458,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   let discoveredDevices: DeviceSummaryMap = {};
   let discoveryRetryTimer: TimerHandle | null = null;
   let discoveryPendingConns: WsSocket[] = [];
-  // The addresses of the cameras that each client has moved.
-  const movedCameras = new WeakMap<WsSocket, Set<string>>();
+  const cameraMovers = new CameraMovers<OnvifDeviceLike, WsSocket>();
   const mjpegStreams = new Map<string, { abort: () => void }>(); // Track active MJPEG streams
   const MAX_MJPEG_STREAMS = 10;
   let mjpegStreamCounter = 0;
@@ -1298,6 +1298,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
     const forgetConnection = (): void => {
       discoveryPendingConns = discoveryPendingConns.filter((pendingConn) => pendingConn !== conn);
+      cameraMovers.forget(conn);
     };
     conn.on('close', forgetConnection);
     conn.on('error', (error) => {
@@ -1309,7 +1310,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   function handleWsCommand(conn: WsSocket, request: IncomingMessage, method: WsMethodId, params: UnknownRecord): void {
     const writePath = getWsWritePath(method, params);
     // Whoever has set a camera in motion can stop it, too.
-    const isOwnStop = method === 'ptzStop' && movedCameras.get(conn)?.has(getStringValue(params.address) ?? '') === true;
+    const isOwnStop = method === 'ptzStop' && cameraMovers.isMover(devices[getStringValue(params.address) ?? ''], conn);
     if (writePath !== null && !isWsWriteAllowed(app.securityStrategy, request, writePath) && !isOwnStop) {
       sendWsResponse(conn, { id: method, error: 'Unauthorized' });
       return;
@@ -1810,8 +1811,9 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       });
       return;
     }
-    movedCameras.set(conn, (movedCameras.get(conn) ?? new Set<string>()).add(address));
+    const finish = cameraMovers.begin(device, conn);
     device.ptzMove(params, (error) => {
+      finish(!error);
       const res: WsResponse<boolean> = { id: 'ptzMove' };
       if (error) {
         res.error = error.toString();
@@ -1850,7 +1852,9 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       });
       return;
     }
+    const finish = cameraMovers.begin(device, null);
     device.ptzStop((error) => {
+      finish(!error);
       const res: WsResponse<boolean> = { id: 'ptzStop' };
       if (error) {
         res.error = error.toString();
@@ -1907,7 +1911,9 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       ProfileToken: profile.token,
       Speed: 1
     };
+    const finish = cameraMovers.begin(device, null);
     ptz.gotoHomePosition(ptzParams, (error, _result) => {
+      finish(!error);
       const res: WsResponse<boolean> = { id: 'ptzHome' };
       if (error) {
         res.error = error.toString();
@@ -1998,7 +2004,9 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
         callback(readyError || makePutErrorResult('Device not available', 502));
         return;
       }
+      const finish = cameraMovers.begin(device, null);
       action(device, (actionError) => {
+        finish(!actionError);
         if (actionError) {
           callback(makePutErrorResult(getErrorMessage(actionError), 502));
         } else {
