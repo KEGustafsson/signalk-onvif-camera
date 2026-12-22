@@ -414,6 +414,15 @@ const CAMERA_BASE_PATH = 'sensors.camera';
 const PTZ_PUT_BASE_PATH = `${CAMERA_BASE_PATH}.ptz`;
 
 
+function isNetworkError(error: Error): boolean {
+  return error.message.includes('Network Error:');
+}
+
+/** Whether a network error means that nothing was sent to the camera. */
+function isUnreachable(error: Error): boolean {
+  return /ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND/.test(error.message);
+}
+
 module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   const plugin: PluginDefinition = {
     id: 'signalk-onvif-camera',
@@ -459,6 +468,8 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   let discoveryRetryTimer: TimerHandle | null = null;
   let discoveryPendingConns: WsSocket[] = [];
   const cameraMovers = new CameraMovers<WsSocket>();
+  // Working credentials that a client has entered for a camera.
+  const clientCredentials = new WeakMap<OnvifDeviceLike, { user: string; pass: string }>();
   const mjpegStreams = new Map<string, { abort: () => void }>(); // Track active MJPEG streams
   const MAX_MJPEG_STREAMS = 10;
   let mjpegStreamCounter = 0;
@@ -1438,28 +1449,34 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     const requestedPass = request.pass;
     const hasRequestedUser = typeof requestedUser === 'string';
     const hasRequestedPass = typeof requestedPass === 'string';
-    let authUser = userName;
-    let authPass = password;
-
-    if (camConfig) {
-      authUser = camConfig.userName;
-      authPass = camConfig.password;
-    }
-
+    const configured = camConfig ? { user: camConfig.userName, pass: camConfig.password } : { user: userName, pass: password };
+    // Credentials that work must survive others connecting, which only requires
+    // permission to view, and attempts with credentials that do not.
+    const working = clientCredentials.get(device) ?? configured;
+    let credentials = working;
     if (hasRequestedUser) {
-      authUser = requestedUser;
-      authPass = hasRequestedPass ? requestedPass : '';
+      credentials = { user: requestedUser, pass: hasRequestedPass ? requestedPass : '' };
     } else if (hasRequestedPass) {
-      authPass = requestedPass;
+      credentials = { user: configured.user, pass: requestedPass };
     }
+    const isRequested = credentials !== working;
 
-    device.setAuth(authUser, authPass);
+    device.setAuth(credentials.user, credentials.pass);
 
     device.init((error, result) => {
       const res: WsResponse<ConnectResult> = { id: 'connect' };
       if (error) {
         res.error = error.message || error.toString();
+        if (isRequested) {
+          device.setAuth(working.user, working.pass);
+        } else if (!isNetworkError(error)) {
+          // They no longer work. Try the configured ones next time.
+          clientCredentials.delete(device);
+        }
       } else {
+        if (isRequested) {
+          clientCredentials.set(device, credentials);
+        }
         // Include additional info in result
         const currentProfile = device.getCurrentProfile();
 
@@ -1813,7 +1830,8 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     }
     const finish = cameraMovers.begin(address, conn);
     device.ptzMove(params, (error) => {
-      finish(!error);
+      // Without an answer, the camera may well be moving.
+      finish(!error || (isNetworkError(error) && !isUnreachable(error)));
       const res: WsResponse<boolean> = { id: 'ptzMove' };
       if (error) {
         res.error = error.toString();

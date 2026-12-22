@@ -50,10 +50,9 @@ function unescapeXml(value: string): string {
 
 export class FakeCamera {
   public readonly requests: FakeCameraRequest[] = [];
-  /** Milliseconds a SOAP operation takes before the camera carries it out. */
-  public readonly latency: Record<string, number> = {};
   /** SOAP operations that have been requested but not carried out yet. */
   public readonly pendingActions = new Set<string>();
+  private readonly gates = new Map<string, Promise<void>>();
   private readonly options: Required<Omit<FakeCameraOptions, 'onSnapshot'>> & Pick<FakeCameraOptions, 'onSnapshot'>;
   private readonly server: Server;
   private readonly nonces = new Map<string, number>();
@@ -88,6 +87,24 @@ export class FakeCamera {
     return `http://127.0.0.1:${this.port}/onvif/device_service`;
   }
 
+  /**
+   * Makes a SOAP operation wait before the camera carries it out.
+   * @returns a function that lets it go on
+   */
+  public hold(action: string): () => void {
+    let release: () => void = () => undefined;
+    this.gates.set(action, new Promise((resolve) => {
+      release = resolve;
+    }));
+    return () => {
+      this.gates.delete(action);
+      release();
+    };
+  }
+
+  /** Loses the connection of every request for a SOAP operation after carrying it out. */
+  public readonly lostActions = new Set<string>();
+
   /** Names of the SOAP operations that were accepted, in order. */
   public get actions(): string[] {
     return this.requests
@@ -105,10 +122,10 @@ export class FakeCamera {
       } else {
         const action = body.match(/<s:Body><(?:\w+:)?(\w+)/)?.[1] ?? 'Unknown';
         this.pendingActions.add(action);
-        setTimeout(() => {
+        void Promise.resolve(this.gates.get(action)).then(() => {
           this.pendingActions.delete(action);
           this.handleSoap(request, response, action, body);
-        }, this.latency[action] ?? 0);
+        });
       }
     });
   }
@@ -149,6 +166,10 @@ export class FakeCamera {
     }
 
     this.record(request, 'soap', action, body, 200);
+    if (this.lostActions.has(action)) {
+      response.destroy();
+      return;
+    }
     this.sendSoap(response, 200, this.soapResponse(action));
   }
 

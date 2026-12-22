@@ -118,9 +118,9 @@ describe('WebSocket endpoint security', () => {
     return client;
   }
 
-  function startPlugin(): void {
+  function startPlugin(options: JsonRecord = {}): void {
     plugin = createPlugin(app as never);
-    plugin.start({ userName: 'onvif', password: 'secret', discoverOnStart: false });
+    plugin.start({ userName: 'onvif', password: 'secret', discoverOnStart: false, ...options });
   }
 
   beforeEach(async () => {
@@ -208,10 +208,11 @@ describe('WebSocket endpoint security', () => {
     await crew.request('startDiscovery');
     await crew.request('connect', { address: ADDRESS });
     const reader = await connectAs('reader-token');
-    camera.latency[action] = 150;
+    const release = camera.hold(action);
     const connected = reader.request('connect', { address: ADDRESS });
     await waitFor(() => camera.pendingActions.has(action));
     await crew.request('changeProfile', { address: ADDRESS, token: 'sub' });
+    release();
     await expect(connected).resolves.toHaveProperty('result');
     await expect(crew.request('getProfiles', { address: ADDRESS })).resolves.toHaveProperty('result.current', 'sub');
   });
@@ -240,13 +241,31 @@ describe('WebSocket endpoint security', () => {
     await expect(stop(other)).resolves.toEqual(unauthorized);
 
     // A button may be released before the camera has answered.
-    camera.latency.ContinuousMove = 100;
+    const release = camera.hold('ContinuousMove');
     const moving = move(client);
     await waitFor(() => camera.pendingActions.has('ContinuousMove'));
     await expect(stop(client)).resolves.toMatchObject({ result: true });
-    await moving;
+    release();
+    await expect(moving).resolves.toMatchObject({ result: true });
     // That late answer does not make it the mover again.
     await expect(stop(client)).resolves.toEqual(unauthorized);
+
+    // The camera moves, even though its answer was lost.
+    camera.lostActions.add('ContinuousMove');
+    await expect(move(client)).resolves.toHaveProperty('error');
+    await expect(stop(client)).resolves.toMatchObject({ result: true });
+  });
+
+  test('keeps working credentials when others connect or try different ones', async () => {
+    startPlugin({ password: 'outdated' });
+    const crew = await connectAs('crew-token');
+    const reader = await connectAs('reader-token');
+    await crew.request('startDiscovery');
+    await expect(reader.request('connect', { address: ADDRESS })).resolves.toHaveProperty('error');
+    await expect(crew.request('connect', { address: ADDRESS, user: 'onvif', pass: 'secret' })).resolves.toHaveProperty('result');
+    await expect(reader.request('connect', { address: ADDRESS })).resolves.toHaveProperty('result');
+    await expect(crew.request('connect', { address: ADDRESS, user: 'onvif', pass: 'typo' })).resolves.toHaveProperty('error');
+    await expect(crew.request('ptzMove', { address: ADDRESS, speed: { x: 1 } })).resolves.toMatchObject({ result: true });
   });
 
   test('checks PTZ commands against the same paths as the PUT API', async () => {
