@@ -458,7 +458,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   let discoveredDevices: DeviceSummaryMap = {};
   let discoveryRetryTimer: TimerHandle | null = null;
   let discoveryPendingConns: WsSocket[] = [];
-  const cameraMovers = new CameraMovers<OnvifDeviceLike, WsSocket>();
+  const cameraMovers = new CameraMovers<WsSocket>();
   const mjpegStreams = new Map<string, { abort: () => void }>(); // Track active MJPEG streams
   const MAX_MJPEG_STREAMS = 10;
   let mjpegStreamCounter = 0;
@@ -1310,7 +1310,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   function handleWsCommand(conn: WsSocket, request: IncomingMessage, method: WsMethodId, params: UnknownRecord): void {
     const writePath = getWsWritePath(method, params);
     // Whoever has set a camera in motion can stop it, too.
-    const isOwnStop = method === 'ptzStop' && cameraMovers.isMover(devices[getStringValue(params.address) ?? ''], conn);
+    const isOwnStop = method === 'ptzStop' && cameraMovers.isMover(getStringValue(params.address) ?? '', conn);
     if (writePath !== null && !isWsWriteAllowed(app.securityStrategy, request, writePath) && !isOwnStop) {
       sendWsResponse(conn, { id: method, error: 'Unauthorized' });
       return;
@@ -1811,7 +1811,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       });
       return;
     }
-    const finish = cameraMovers.begin(device, conn);
+    const finish = cameraMovers.begin(address, conn);
     device.ptzMove(params, (error) => {
       finish(!error);
       const res: WsResponse<boolean> = { id: 'ptzMove' };
@@ -1852,7 +1852,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       });
       return;
     }
-    const finish = cameraMovers.begin(device, null);
+    const finish = cameraMovers.begin(address, null);
     device.ptzStop((error) => {
       finish(!error);
       const res: WsResponse<boolean> = { id: 'ptzStop' };
@@ -1911,7 +1911,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       ProfileToken: profile.token,
       Speed: 1
     };
-    const finish = cameraMovers.begin(device, null);
+    const finish = cameraMovers.begin(address, null);
     ptz.gotoHomePosition(ptzParams, (error, _result) => {
       finish(!error);
       const res: WsResponse<boolean> = { id: 'ptzHome' };
@@ -2004,7 +2004,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
         callback(readyError || makePutErrorResult('Device not available', 502));
         return;
       }
-      const finish = cameraMovers.begin(device, null);
+      const finish = cameraMovers.begin(address, null);
       action(device, (actionError) => {
         finish(!actionError);
         if (actionError) {

@@ -245,6 +245,8 @@ describe('WebSocket endpoint security', () => {
     await waitFor(() => camera.pendingActions.has('ContinuousMove'));
     await expect(stop(client)).resolves.toMatchObject({ result: true });
     await moving;
+    // That late answer does not make it the mover again.
+    await expect(stop(client)).resolves.toEqual(unauthorized);
   });
 
   test('checks PTZ commands against the same paths as the PUT API', async () => {
