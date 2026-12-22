@@ -40,7 +40,8 @@ describe('Configuration defaults', () => {
   test('should have WebSocket configuration', () => {
     expect(config.websocket).toBeDefined();
     expect(config.websocket.pingInterval).toBeGreaterThan(0);
-    expect(config.websocket.pongTimeout).toBeGreaterThan(0);
+    expect(config.websocket.closeTimeout).toBeGreaterThan(0);
+    expect(config.websocket.maxPayload).toBeGreaterThan(0);
   });
 
   test('should not have defaultPort (plugin uses SignalK server port)', () => {

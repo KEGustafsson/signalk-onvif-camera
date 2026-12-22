@@ -27,7 +27,6 @@ describe('signalk-onvif-camera plugin', () => {
       setProviderStatus: jest.fn(),
       debug: jest.fn(),
       handleMessage: jest.fn(),
-      get: jest.fn(),
       server: mockServer,
       getDataDirPath: jest.fn(() => '/tmp/test-signalk')
     };
@@ -148,24 +147,12 @@ describe('signalk-onvif-camera plugin', () => {
       discoverOnStart: false
     };
 
-    test('should register HTTP routes on app.get exactly once', () => {
-      plugin.start(baseOptions);
-      const routeCount = mockApp.get.mock.calls.length;
-      expect(routeCount).toBeGreaterThanOrEqual(4);
+    test('should register its HTTP routes on the plugin router', () => {
+      const router = { get: jest.fn() };
+      plugin.registerWithRouter(router);
 
-      const paths = (mockApp.get.mock.calls as Array<[string, unknown]>).map((call) => call[0]);
-      expect(paths).toContain('/plugins/signalk-onvif-camera/mjpeg');
-      expect(paths).toContain('/plugins/signalk-onvif-camera/snapshot');
-      expect(paths).toContain('/plugins/signalk-onvif-camera/api/streams');
-      expect(paths).toContain('/plugins/signalk-onvif-camera/api/profiles');
-    });
-
-    test('should not re-register routes on subsequent starts', () => {
-      plugin.start(baseOptions);
-      const countAfterFirst = mockApp.get.mock.calls.length;
-      plugin.stop();
-      plugin.start(baseOptions);
-      expect(mockApp.get.mock.calls.length).toBe(countAfterFirst);
+      const paths = (router.get.mock.calls as Array<[string, unknown]>).map((call) => call[0]);
+      expect(paths).toEqual(['/mjpeg', '/snapshot', '/api/streams', '/api/profiles']);
     });
 
     test('should attach WebSocket server to the SignalK HTTP server', () => {
@@ -243,14 +230,12 @@ describe('signalk-onvif-camera plugin', () => {
       expect(() => plugin.stop()).not.toThrow();
     });
 
-    test('should allow restart after stop without re-registering routes', () => {
+    test('should allow restart after stop', () => {
       const opts = { snapshotInterval: 100, discoverOnStart: false, autoDiscoveryInterval: 0 };
       plugin.start(opts);
-      const routeCountAfterFirst = mockApp.get.mock.calls.length;
       plugin.stop();
-      plugin.start(opts);
-      // Routes must not be re-registered
-      expect(mockApp.get.mock.calls.length).toBe(routeCountAfterFirst);
+      expect(() => plugin.start(opts)).not.toThrow();
+      expect(mockServer.listenerCount('upgrade')).toBe(1);
     });
   });
 

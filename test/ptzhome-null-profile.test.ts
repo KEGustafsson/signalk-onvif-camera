@@ -6,25 +6,19 @@
  * but GetProfiles returns an empty profile list, leaving current_profile null.
  */
 
-import type { ConnectionHandler, CreatePlugin, JsonRecord, MockApp, MockSocket, PluginLike } from './test-types';
+import type { CreatePlugin, JsonRecord, MockApp, MockSocket, PluginLike } from './test-types';
 
 const { EventEmitter } = require('events') as typeof import('events');
 
-let mockConnectionHandler: ConnectionHandler | null = null;
+let mockServer: InstanceType<typeof EventEmitter>;
 const mockWsClose = jest.fn();
 
 jest.mock('ws', () => {
   class MockWsServer {
-    public on = jest.fn((event: string, handler: ConnectionHandler) => {
-      if (event === 'connection') {
-        mockConnectionHandler = handler;
-      }
-    });
     public close = mockWsClose;
     public handleUpgrade = jest.fn((_req: unknown, socket: MockSocket, _head: unknown, cb: (socket: MockSocket) => void) => {
       cb(socket);
     });
-    public emit = jest.fn();
   }
 
   return { Server: jest.fn(() => new MockWsServer()), OPEN: 1 };
@@ -91,6 +85,14 @@ function makeSocket(): MockSocket {
   const socket = new EventEmitter() as MockSocket;
   socket.readyState = 1;
   socket.send = jest.fn();
+  socket.close = jest.fn();
+  socket.terminate = jest.fn();
+  return socket;
+}
+
+function connectSocket(): MockSocket {
+  const socket = makeSocket();
+  mockServer.emit('upgrade', { url: '/plugins/signalk-onvif-camera/ws', headers: {} }, socket, Buffer.alloc(0));
   return socket;
 }
 
@@ -108,14 +110,12 @@ describe('ptzHome null-profile guard', () => {
 
   beforeEach(async () => {
     jest.resetModules();
-    mockConnectionHandler = null;
     mockWsClose.mockReset();
 
-    const mockServer = new EventEmitter();
+    mockServer = new EventEmitter();
     const mockApp: MockApp = {
       debug: jest.fn(),
       handleMessage: jest.fn(),
-      get: jest.fn(),
       server: mockServer,
       getDataDirPath: jest.fn(() => '/tmp/test-signalk')
     };
@@ -124,14 +124,7 @@ describe('ptzHome null-profile guard', () => {
     plugin = createPlugin(mockApp);
     plugin.start({ snapshotInterval: 100, discoverOnStart: false, autoDiscoveryInterval: 0 });
 
-    const setupSocket = makeSocket();
-    const handler = mockConnectionHandler;
-    if(!handler) {
-      throw new Error('WebSocket connection handler was not registered');
-    }
-    const connectionHandler = handler as ConnectionHandler;
-    connectionHandler(setupSocket);
-    sendMessage(setupSocket, { method: 'startDiscovery', params: {} });
+    sendMessage(connectSocket(), { method: 'startDiscovery', params: {} });
     await new Promise<void>((resolve) => setTimeout(resolve, 50));
   });
 
@@ -140,11 +133,7 @@ describe('ptzHome null-profile guard', () => {
   });
 
   test('responds with error (not TypeError) when no media profile is selected', async () => {
-    const socket = makeSocket();
-    if(!mockConnectionHandler) {
-      throw new Error('WebSocket connection handler was not registered');
-    }
-    mockConnectionHandler(socket);
+    const socket = connectSocket();
     sendMessage(socket, { method: 'ptzHome', params: { address: '192.168.1.50' } });
     await new Promise<void>((resolve) => setTimeout(resolve, 10));
     expect(socket.send).toHaveBeenCalled();

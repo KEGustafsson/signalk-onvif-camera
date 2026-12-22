@@ -809,8 +809,9 @@ OnvifDevice.prototype._mediaGetProfiles = function (this: OnvifDeviceState) {
         return;
       }
 
+      // Keep the selection when connecting again: it is shared by all clients.
+      const selectedToken = this.current_profile?.token;
       this.profile_list = [];
-      this.current_profile = null;
 
       profiles.forEach((profileRecord) => {
         const meta = toRecord(profileRecord['$']);
@@ -842,10 +843,8 @@ OnvifDevice.prototype._mediaGetProfiles = function (this: OnvifDeviceState) {
         applyPtzConfiguration(profile, profileRecord['PTZConfiguration']);
 
         this.profile_list.push(profile);
-        if (!this.current_profile) {
-          this.current_profile = profile;
-        }
       });
+      this.current_profile = this.profile_list.find(({ token }) => token === selectedToken) ?? this.profile_list[0];
 
       resolve();
     });

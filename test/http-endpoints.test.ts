@@ -5,7 +5,7 @@
  * exercising them directly via the route callbacks captured during plugin.start().
  */
 
-import type { CreatePlugin, JsonRecord, MockApp, PluginLike } from './test-types';
+import type { CreatePlugin, JsonRecord, MockApp, MockRouter, PluginLike } from './test-types';
 
 const { EventEmitter } = require('events') as typeof import('events');
 
@@ -149,6 +149,7 @@ describe('HTTP endpoint handlers', () => {
   let plugin: PluginLike;
   let routes: Record<string, RouteHandler>;
   let mockApp: MockApp;
+  let router: MockRouter;
 
   beforeEach(() => {
     jest.resetModules();
@@ -166,15 +167,18 @@ describe('HTTP endpoint handlers', () => {
       setProviderStatus: jest.fn(),
       debug: jest.fn(),
       handleMessage: jest.fn(),
-      get: jest.fn((path: string, handler: RouteHandler) => {
-        routes[path] = handler;
-      }),
       server: mockServer,
       getDataDirPath: jest.fn(() => '/tmp/test-signalk')
     };
 
     const createPlugin = require('../index') as CreatePlugin;
     plugin = createPlugin(mockApp);
+    router = {
+      get: jest.fn((path: string, handler: RouteHandler) => {
+        routes['/plugins/signalk-onvif-camera' + path] = handler;
+      })
+    };
+    plugin.registerWithRouter(router);
     plugin.start({ snapshotInterval: 100, discoverOnStart: false, autoDiscoveryInterval: 0 });
   });
 
@@ -199,41 +203,18 @@ describe('HTTP endpoint handlers', () => {
   }
 
   describe('authorization', () => {
-    test('should return 401 on all endpoints when securityStrategy rejects', () => {
-      mockApp.securityStrategy = {
-        shouldAllowRequest: jest.fn<boolean, [unknown, unknown?]>(() => false)
-      };
+    test('declares read-only access when the server supports route access levels', () => {
+      const restricted = { get: jest.fn() };
+      const accessRouter = { get: jest.fn(), access: jest.fn(() => restricted) };
+      plugin.registerWithRouter(accessRouter);
 
-      const endpoints = [
-        '/plugins/signalk-onvif-camera/mjpeg',
-        '/plugins/signalk-onvif-camera/snapshot',
-        '/plugins/signalk-onvif-camera/api/streams',
-        '/plugins/signalk-onvif-camera/api/profiles'
-      ];
-
-      for (const endpoint of endpoints) {
-        const res = makeRes();
-        routes[endpoint](makeReq({ address: '10.0.0.1' }), res);
-        expect(res.writeHead).toHaveBeenCalledWith(401, expect.any(Object));
-        expect(res.end).toHaveBeenCalledWith('Unauthorized');
-      }
+      expect(accessRouter.access).toHaveBeenCalledWith('readonly');
+      expect(accessRouter.get).not.toHaveBeenCalled();
+      expect(restricted.get).toHaveBeenCalledTimes(4);
     });
 
-    test('should allow requests when securityStrategy approves', () => {
-      mockApp.securityStrategy = {
-        shouldAllowRequest: jest.fn<boolean, [unknown, unknown?]>(() => true)
-      };
-
-      const res = makeRes();
-      routes['/plugins/signalk-onvif-camera/mjpeg'](makeReq({}), res);
-      expect(res.writeHead).toHaveBeenCalledWith(400, expect.any(Object));
-    });
-
-    test('should allow requests when no securityStrategy is installed', () => {
-      const res = makeRes();
-      routes['/plugins/signalk-onvif-camera/mjpeg'](makeReq({}), res);
-      expect(res.writeHead).not.toHaveBeenCalledWith(401, expect.any(Object));
-      expect(res.writeHead).toHaveBeenCalledWith(400, expect.any(Object));
+    test('registers plain routes on servers without route access levels', () => {
+      expect(router.get).toHaveBeenCalledTimes(4);
     });
   });
 
@@ -474,19 +455,39 @@ describe('HTTP endpoint handlers', () => {
       expect(routes['/plugins/signalk-onvif-camera/api/streams']).toBeInstanceOf(Function);
       expect(routes['/plugins/signalk-onvif-camera/api/profiles']).toBeInstanceOf(Function);
     });
-
-    test('routes should not be re-registered on plugin restart', () => {
-      const callCountAfterFirst = mockApp.get.mock.calls.length;
-      plugin.stop();
-      plugin.start({ snapshotInterval: 100, discoverOnStart: false, autoDiscoveryInterval: 0 });
-      expect(mockApp.get.mock.calls.length).toBe(callCountAfterFirst);
-    });
   });
 
   describe('shutdown cleanup', () => {
     test('should stop any active discovery probe on plugin.stop()', () => {
       plugin.stop();
       expect(mockStopProbe).toHaveBeenCalled();
+    });
+
+    test('ends the stream of a viewer who has lost access', async () => {
+      const authorizeWS = jest.fn();
+      mockApp.securityStrategy = { authorizeWS } as never;
+      await restartWithDiscoveredDevice('10.0.0.21', (_callback) => undefined);
+      jest.useFakeTimers();
+      try {
+        const res = makeRes();
+        const req = Object.assign(makeReq({ address: '10.0.0.21' }), { url: '/mjpeg?token=abc', headers: { cookie: 'JAUTHENTICATION=xyz' } });
+        // Express 5 has a query that cannot be replaced.
+        Object.defineProperty(req, 'query', { value: { address: '10.0.0.21' }, writable: false });
+        // A camera that never answers would end the stream after 10 seconds.
+        mockFetchSnapshot.mockImplementation((callback) => callback(null, { body: Buffer.from('x'), headers: {} }));
+        routes['/plugins/signalk-onvif-camera/mjpeg'](req, res);
+
+        jest.advanceTimersByTime(30000);
+        expect(authorizeWS.mock.calls[0][0]).toMatchObject({ cookies: { JAUTHENTICATION: 'xyz' }, query: { token: 'abc' } });
+        expect(res.end).not.toHaveBeenCalled();
+        authorizeWS.mockImplementation(() => {
+          throw new Error('Expired access token');
+        });
+        jest.advanceTimersByTime(30000);
+        expect(res.end).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     test('should close active mjpeg responses on plugin.stop()', async () => {

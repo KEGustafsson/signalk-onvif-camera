@@ -17,6 +17,7 @@ export interface PluginLike {
   name: string;
   start(options: JsonRecord): void;
   stop(): void;
+  registerWithRouter(router: MockRouter): void;
   schema: {
     type?: string;
     properties: Record<string, SchemaField>;
@@ -35,8 +36,15 @@ export interface PluginLike {
   };
 }
 
+export interface MockRouter {
+  get: jest.Mock;
+  access?: jest.Mock;
+}
+
+/** The parts of the real Signal K security strategy that the plugin relies on. */
 export interface SecurityStrategy {
-  shouldAllowRequest: jest.Mock<boolean, [unknown, unknown?]>;
+  authorizeWS: jest.Mock<void, [unknown]>;
+  shouldAllowPut: jest.Mock<boolean, [unknown, string, string | null, string]>;
 }
 
 export interface MockApp {
@@ -44,8 +52,8 @@ export interface MockApp {
   setProviderStatus?: jest.Mock;
   debug: jest.Mock;
   handleMessage: jest.Mock;
-  get: jest.Mock;
   registerPutHandler?: jest.Mock;
+  registerWebSocket?: jest.Mock;
   server: unknown | null;
   getDataDirPath: jest.Mock<string, []>;
   securityStrategy?: SecurityStrategy;
@@ -58,6 +66,5 @@ export interface MockSocket extends EventEmitter {
   send: jest.Mock<void, [string]>;
   close?: jest.Mock<void, []>;
   terminate?: jest.Mock<void, []>;
+  ping?: jest.Mock<void, []>;
 }
-
-export type ConnectionHandler = (socket: MockSocket, request?: unknown) => void;

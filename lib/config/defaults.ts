@@ -33,7 +33,8 @@ module.exports = {
   },
 
   websocket: {
-    pingInterval: 30000,    // milliseconds
-    pongTimeout: 5000       // milliseconds
+    pingInterval: 30000,    // milliseconds between liveness and authorization checks
+    closeTimeout: 2000,     // milliseconds to wait for a client to acknowledge closing
+    maxPayload: 65536       // bytes; commands are tiny JSON objects
   }
 };
