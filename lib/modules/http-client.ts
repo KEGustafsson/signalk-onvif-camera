@@ -44,6 +44,8 @@ export interface HttpResponse {
   statusMessage: string;
   headers: IncomingHttpHeaders;
   body: Buffer;
+  /** Whether the camera may have carried out the same request before this answer. */
+  isRepeated?: boolean;
 }
 
 /** A request that ended without a complete response. */
@@ -60,6 +62,9 @@ export class RequestError extends Error {
 
 /** A camera's answer that it does not accept the credentials. */
 export class UnauthorizedError extends Error {}
+
+/** The cause of a refusal that may only concern the repetition of a request. */
+export class RepeatedRequestError extends Error {}
 
 interface AuthSession {
   challenge: AuthChallenge;
@@ -184,7 +189,7 @@ async function send(request: HttpRequest, authorization: string | undefined, sta
       throw error;
     }
     const { wasSent } = error;
-    return sendOnce(request, authorization, remaining()).catch((cause: RequestError) => {
+    return sendOnce(request, authorization, remaining()).then((response) => ({ ...response, isRepeated: wasSent }), (cause: RequestError) => {
       throw new RequestError(cause.message, wasSent || cause.wasSent);
     });
   }
@@ -207,7 +212,7 @@ export function isNoResponse(error: unknown): boolean {
 
 /** Whether a camera may have carried out a command that failed with an error. */
 export function isOutcomeUnknown(error: unknown): boolean {
-  return findCause(error, RequestError)?.wasSent === true;
+  return findCause(error, RequestError)?.wasSent === true || findCause(error, RepeatedRequestError) !== null;
 }
 
 export function isUnauthorized(error: unknown): boolean {
@@ -262,5 +267,5 @@ export async function httpRequest(request: HttpRequest): Promise<HttpResponse> {
   } else {
     storeAuthSession(sessionKey, session);
   }
-  return retried;
+  return { ...retried, isRepeated: response.isRepeated || retried.isRepeated };
 }

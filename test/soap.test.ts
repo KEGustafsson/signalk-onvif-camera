@@ -1,3 +1,4 @@
+import { isNoResponse, isOutcomeUnknown } from '../lib/modules/http-client';
 import type { OnvifSoapLike } from '../lib/types';
 import { startHttpServer } from './helpers/http-server';
 import type { TestServer } from './helpers/http-server';
@@ -43,6 +44,28 @@ describe('soap module', () => {
   test('combines the HTTP status with the fault reason', async () => {
     await expect(request(400, envelope('<s:Fault><s:Reason><s:Text xml:lang="en">Sender not authorized</s:Text></s:Reason></s:Fault>')))
       .rejects.toThrow('400 Bad Request - Sender not authorized');
+  });
+
+  test.each([200, 400])('knows that a camera may have carried out a command that it refuses the second time (%d)', async (status) => {
+    let count = 0;
+    server = await startHttpServer((_request, response) => {
+      count += 1;
+      if (count === 2) {
+        // The connection was idle before, so this looks as if the camera had closed it.
+        response.socket?.resetAndDestroy();
+      } else {
+        response.writeHead(count === 1 ? 200 : status);
+        response.end(envelope(count === 1 ? '<StopResponse/>' : '<s:Fault><s:Reason><s:Text>Busy</s:Text></s:Reason></s:Fault>'));
+      }
+    });
+    const url = new URL(server.url);
+    await soap.requestCommand(url, 'Stop', '<soap/>');
+    await new Promise((resolve) => setImmediate(resolve));
+    const error: unknown = await soap.requestCommand(url, 'ContinuousMove', '<soap/>').catch((cause: unknown) => cause);
+    expect(count).toBe(3);
+    expect(String(error)).toContain('Busy');
+    expect(isOutcomeUnknown(error)).toBe(true);
+    expect(isNoResponse(error)).toBe(false);
   });
 
   test('reports the HTTP status when an error response is not XML', async () => {

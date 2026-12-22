@@ -10,7 +10,7 @@ import type { OnvifSoapLike, RequestSoapParams, SoapCommandResult, UnknownRecord
 
 const mXml2Js = require('xml2js') as typeof import('xml2js');
 const mCrypto = require('crypto') as typeof import('crypto');
-const { httpRequest, UnauthorizedError } = require('./http-client') as typeof import('./http-client');
+const { httpRequest, RepeatedRequestError, UnauthorizedError } = require('./http-client') as typeof import('./http-client');
 
 // Generous for any SOAP message, yet small enough to keep a misbehaving camera
 // from exhausting the server's memory.
@@ -22,7 +22,7 @@ const REPEATABLE_METHODS = /^(?:Get\w+|ContinuousMove|AbsoluteMove|Stop|GotoPres
 
 interface OnvifSoapState extends OnvifSoapLike {
   HTTP_TIMEOUT: number;
-  _request(oxaddr: URL, soap: string, isRepeatable: boolean): Promise<string>;
+  _request(oxaddr: URL, soap: string, isRepeatable: boolean): Promise<{ xml: string; isRepeated: boolean }>;
   _parseResponseResult(methodName: string, response: UnknownRecord): UnknownRecord | null;
   _getFaultCode(response: UnknownRecord): string;
   _getFaultReason(response: UnknownRecord): string;
@@ -42,10 +42,11 @@ function getChild(value: unknown, name: string): unknown {
 
 // Cameras report wrong credentials as an HTTP status, a fault code or only in
 // the text of a fault.
-function createCameraError(message: string, details: string): Error {
+function createCameraError(message: string, details: string, isRepeated: boolean): Error {
+  const options = isRepeated ? { cause: new RepeatedRequestError('The first answer was lost') } : undefined;
   return /^401\b|not\s*authori[sz]ed|unauthori[sz]ed|authori[sz]ation (failed|required)|failed authentication/i.test(details)
-    ? new UnauthorizedError(message)
-    : new Error(message);
+    ? new UnauthorizedError(message, options)
+    : new Error(message, options);
 }
 
 // The text of an element, which xml2js represents as a string, as an object when
@@ -96,13 +97,14 @@ OnvifSoap.prototype.parse = function (this: OnvifSoapState, soap: string) {
 OnvifSoap.prototype.requestCommand = function (this: OnvifSoapState, oxaddr: URL, method_name: string, soap: string) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
     let xml = '';
-    this._request(oxaddr, soap, REPEATABLE_METHODS.test(method_name)).then((res: string) => {
-      xml = res;
+    let isRepeated = false;
+    this._request(oxaddr, soap, REPEATABLE_METHODS.test(method_name)).then((res) => {
+      ({ xml, isRepeated } = res);
       return this.parse(xml);
     }).then((result: UnknownRecord) => {
       const fault = this._getFaultReason(result);
       if(fault) {
-        reject(createCameraError(fault, `${fault} ${this._getFaultCode(result)}`));
+        reject(createCameraError(fault, `${fault} ${this._getFaultCode(result)}`, isRepeated));
       } else {
         const parsed = this._parseResponseResult(method_name, result);
         if(parsed) {
@@ -159,13 +161,14 @@ OnvifSoap.prototype._request = async function (this: OnvifSoapState, oxaddr: URL
   }
 
   const xml = response.body.toString('utf8');
+  const isRepeated = response.isRepeated === true;
   if(response.statusCode === 200) {
-    return xml;
+    return { xml, isRepeated };
   }
 
   const status = `${response.statusCode} ${response.statusMessage}`;
   const [reason, code] = await this.parse(xml).then((parsed) => [this._getFaultReason(parsed), this._getFaultCode(parsed)], () => ['', '']);
-  throw createCameraError(reason ? `${status} - ${reason}` : status, `${status} ${reason} ${code}`);
+  throw createCameraError(reason ? `${status} - ${reason}` : status, `${status} ${reason} ${code}`, isRepeated);
 };
 
 OnvifSoap.prototype._getFaultCode = function (r: UnknownRecord): string {
