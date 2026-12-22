@@ -1,4 +1,4 @@
-import type { IncomingHttpHeaders, IncomingMessage, RequestOptions } from 'http';
+import type { IncomingHttpHeaders } from 'http';
 
 export type UnknownRecord = Record<string, unknown>;
 export type StringRecord = Record<string, string>;
@@ -94,6 +94,23 @@ export interface SnapshotResponse {
   body: Buffer;
 }
 
+/** The parts of an Express request and response that the plugin uses. */
+export interface HttpRequestLike {
+  query: UnknownRecord;
+}
+
+export interface HttpResponseLike {
+  readonly destroyed?: boolean;
+  writeHead(status: number, headers: Record<string, string | number>): void;
+  write(chunk: string | Buffer): boolean;
+  end(body?: string | Buffer): void;
+  destroy(): void;
+  flushHeaders(): void;
+  on(event: 'close' | 'error', listener: () => void): unknown;
+  once(event: 'drain', listener: () => void): unknown;
+  socket?: { setNoDelay(noDelay: boolean): void; setKeepAlive?(enable: boolean, initialDelay: number): void } | null;
+}
+
 export interface OnvifDiscoveryDevice {
   urn: string;
   name: string;
@@ -106,7 +123,6 @@ export interface OnvifDiscoveryDevice {
 
 export interface SoapCommandResult {
   soap: string;
-  formatted: string;
   converted: UnknownRecord;
   data: UnknownRecord;
 }
@@ -132,31 +148,13 @@ export interface OnvifSoapLike {
   createRequestSoap(params: RequestSoapParams): string;
   escapeXml(str: string): string;
   isInvalidValue(value: unknown, type: string, allowEmpty?: boolean): string;
-}
-
-export interface DigestAuthHeader {
-  realm?: string;
-  opaque?: string;
-  algorithm?: string;
-  nonce?: string;
-  qop?: string;
-  'Digest realm'?: string;
-  [key: string]: string | undefined;
-}
-
-export interface HttpAuthRequestOptions extends RequestOptions {
-  auth?: string;
-  protocol?: string;
-}
-
-export interface OnvifHttpAuthLike {
-  request(options: HttpAuthRequestOptions, callback: (res: IncomingMessage) => void): import('http').ClientRequest;
+  isInvalidCredential(value: unknown): string;
 }
 
 export interface PtzService {
   continuousMove(params: UnknownRecord): Promise<SoapCommandResult>;
   stop(params: UnknownRecord): Promise<SoapCommandResult>;
-  gotoHomePosition(params: UnknownRecord, callback: NodeStyleCallback<SoapCommandResult>): void;
+  gotoHomePosition(params: UnknownRecord): Promise<SoapCommandResult>;
   setAuth(user?: string, pass?: string): void;
 }
 
@@ -190,7 +188,9 @@ export interface OnvifDeviceLike {
   fetchSnapshot(callback: NodeStyleCallback<SnapshotResponse>): void;
   fetchSnapshotForProfile(indexOrToken: number | string, callback: NodeStyleCallback<SnapshotResponse>): void;
   ptzMove(params: UnknownRecord, callback: VoidCallback): void;
-  ptzStop(callback: NodeStyleCallback<SoapCommandResult>): void;
+  ptzStop(callback: NodeStyleCallback<SoapCommandResult>, profileToken?: string): void;
+  /** Moves to the home position, at the camera's default speed unless given. */
+  ptzHome(speed: number | undefined, callback: VoidCallback): void;
   getCurrentProfile(): ProfileInfo | null;
   getProfileList(): ProfileInfo[];
   getInformation(): DeviceInformation | null;

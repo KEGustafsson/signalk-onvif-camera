@@ -15,7 +15,13 @@ npm install signalk-onvif-camera
 ![config](doc/config.jpg)
 
 - Enter ONVIF profile username and password
-- Add camera IP addresses to the list
+- Cameras on the server's networks are found automatically. Add a camera to the
+  Camera List to give it a name or its own username and password, or when it
+  cannot be found automatically, for example over a VPN or from a container
+- A camera address can be an IP address, a host name or the URL of the ONVIF
+  service, with a port if needed: `192.168.1.50`, `camera.local:8080` or
+  `http://192.168.1.50:8000/onvif/device_service`. Without a port, the plugin
+  finds it by searching. With a port, exactly that one is used
 
 ## ONVIF Camera Setup
 
@@ -35,7 +41,7 @@ Access the webapp from the Signal K Webapps menu by selecting "Signalk-onvif-cam
 
 ![service](doc/service.jpg)
 
-- ONVIF cameras are discovered on the local network
+- ONVIF cameras are discovered on the local networks of the server
 - Select a device from the dropdown menu
 - Press "Connect" to connect to the camera
 
@@ -48,6 +54,9 @@ Access the webapp from the Signal K Webapps menu by selecting "Signalk-onvif-cam
 - Adjustable control speed
 - Disconnect
 - Hide/show controls
+
+- If the browser loses its connection while the camera is moving, the plugin
+  stops the camera within a few seconds
 
 ## Security
 
@@ -68,6 +77,22 @@ Whoever has set a camera in motion can stop it, too.
 (\*) Signal K servers older than 2.31 restrict plugin HTTP routes, and thereby
 camera images, to admin users.
 
+## Image URLs
+
+Other webapps and dashboards can show camera images from these URLs. `address`
+is the camera's address as shown in the webapp, and `profile` optionally selects
+a media profile by its token. The plugin connects to the camera when needed.
+
+| URL                                                       | Content                          |
+| --------------------------------------------------------- | -------------------------------- |
+| `/plugins/signalk-onvif-camera/snapshot?address=<ip>`     | The current image                |
+| `/plugins/signalk-onvif-camera/mjpeg?address=<ip>`        | An MJPEG video stream            |
+| `/plugins/signalk-onvif-camera/api/streams?address=<ip>`  | RTSP and HTTP stream addresses   |
+| `/plugins/signalk-onvif-camera/api/profiles?address=<ip>` | The media profiles of the camera |
+
+With "Publish camera data to Signal K paths" enabled, the image URLs of each
+connected camera are also available at `sensors.camera.<nickname>`.
+
 ## PTZ PUT API
 
 For external plugins or apps, PTZ can also be controlled through Signal K's
@@ -81,9 +106,10 @@ registers PUT handlers on three paths (context `vessels.self`):
 | `sensors.camera.ptz.stop` | `{ "address": "<ip>" }` (or just `"<ip>"`)     | Stop pan/tilt/zoom              |
 | `sensors.camera.ptz.home` | `{ "address": "<ip>", "speed": <0..1> }` (or just `"<ip>"`) | Go to the camera's home position |
 
-The `address` is the camera's IP address. `speed` (for `move`) and `timeout`
+The `address` is the camera's IP address or host name, as shown in the webapp. `speed` (for `move`) and `timeout`
 are optional; `x`/`y`/`z` default to `0` and `timeout` defaults to `1` second.
-For `home`, `speed` is optional and defaults to `1`. If the target camera has
+For `home`, `speed` is optional; without it the camera uses its own default.
+Fractional timeouts are rounded up to whole seconds. If the target camera has
 been discovered but not yet connected, the plugin connects to it on demand
 using the configured (per-camera or default) credentials before issuing the
 command.
@@ -120,9 +146,9 @@ app.putSelfPath('sensors.camera.ptz.move', {
 
 Handlers respond asynchronously with the standard Signal K PUT result. The
 `statusCode` is `200` on success, `400` for invalid input, `404` when the
-camera has not been discovered, `405` when the camera has no PTZ support, `409`
+camera is neither in the Camera List nor discovered, `405` when the camera has no PTZ support, `409`
 when the camera has no media profile selected, `502` when connecting to or
-commanding the camera fails, and `503` while the plugin is restarting.
+commanding the camera fails, and `503` while the plugin is not running.
 
 ### Runnable example
 

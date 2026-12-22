@@ -6,29 +6,21 @@
 * Date: 2018-08-13
  * ---------------------------------------------------------------- */
 'use strict';
-import type { IncomingMessage, RequestOptions } from 'http';
-
 import type { OnvifSoapLike, RequestSoapParams, SoapCommandResult, UnknownRecord } from '../types';
 
 const mXml2Js = require('xml2js') as typeof import('xml2js');
-const mHttp = require('http') as typeof import('http');
-const mHttps = require('https') as typeof import('https');
 const mCrypto = require('crypto') as typeof import('crypto');
-let mHtml: { prettyPrint(value: string, options: { indent_size: number }): string } | null = null;
-try {
-  mHtml = require('html') as { prettyPrint(value: string, options: { indent_size: number }): string };
-} catch (_error) {
-  // Optional dependency
-}
+const { httpRequest, UnauthorizedError } = require('./http-client') as typeof import('./http-client');
 
-interface SoapFaultText extends UnknownRecord {
-  _: string;
-}
+// Generous for any SOAP message, yet small enough to keep a misbehaving camera
+// from exhausting the server's memory.
+const MAX_RESPONSE_SIZE = 4 * 1024 * 1024;
 
 interface OnvifSoapState extends OnvifSoapLike {
   HTTP_TIMEOUT: number;
   _request(oxaddr: URL, soap: string): Promise<string>;
   _parseResponseResult(methodName: string, response: UnknownRecord): UnknownRecord | null;
+  _getFaultCode(response: UnknownRecord): string;
   _getFaultReason(response: UnknownRecord): string;
   _createSoapUserToken(diff: number | undefined, user: string, pass?: string): string;
   _createNonce(digit: number): Buffer;
@@ -40,12 +32,24 @@ interface OnvifSoapConstructor {
   prototype: OnvifSoapState;
 }
 
-function getRequestPort(protocol: string, port: string): number {
-  const parsedPort = parseInt(port, 10);
-  if(Number.isFinite(parsedPort)) {
-    return parsedPort;
-  }
-  return protocol === 'https:' ? 443 : 80;
+function getChild(value: unknown, name: string): unknown {
+  return typeof value === 'object' && value !== null ? (value as UnknownRecord)[name] : undefined;
+}
+
+// Cameras report wrong credentials as an HTTP status, a fault code or only in
+// the text of a fault.
+function createCameraError(message: string, details: string): Error {
+  return /^401\b|not\s*authori[sz]ed|unauthori[sz]ed|authori[sz]ation (failed|required)|failed authentication/i.test(details)
+    ? new UnauthorizedError(message)
+    : new Error(message);
+}
+
+// The text of an element, which xml2js represents as a string, as an object when
+// the element has attributes, or as an array when it is repeated.
+function getText(value: unknown): string {
+  const first = Array.isArray(value) ? value[0] : value;
+  const text = typeof first === 'string' ? first : getChild(first, '_');
+  return typeof text === 'string' ? text.trim() : '';
 }
 
 /* ------------------------------------------------------------------
@@ -82,6 +86,8 @@ OnvifSoap.prototype.parse = function (this: OnvifSoapState, soap: string) {
 
 /* ------------------------------------------------------------------
 * Method: requestCommand(oxaddr, method_name, soap)
+*
+* The credentials for HTTP authentication are taken from the oxaddr URL.
 * ---------------------------------------------------------------- */
 OnvifSoap.prototype.requestCommand = function (this: OnvifSoapState, oxaddr: URL, method_name: string, soap: string) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
@@ -92,14 +98,12 @@ OnvifSoap.prototype.requestCommand = function (this: OnvifSoapState, oxaddr: URL
     }).then((result: UnknownRecord) => {
       const fault = this._getFaultReason(result);
       if(fault) {
-        const err = new Error(fault);
-        reject(err);
+        reject(createCameraError(fault, `${fault} ${this._getFaultCode(result)}`));
       } else {
         const parsed = this._parseResponseResult(method_name, result);
         if(parsed) {
           const res = {
             'soap'     : xml,
-            'formatted': mHtml ? mHtml.prettyPrint(xml, { indent_size: 2 }) : '',
             'converted': result,
             'data': parsed
           };
@@ -117,7 +121,7 @@ OnvifSoap.prototype.requestCommand = function (this: OnvifSoapState, oxaddr: URL
 };
 
 OnvifSoap.prototype._parseResponseResult = function (method_name: string, res: UnknownRecord): UnknownRecord | null {
-  const s0 = res['Body'];
+  const s0 = getChild(res, 'Body');
   if(!s0 || typeof s0 !== 'object') {return null;}
   if((method_name + 'Response') in s0) {
     return s0 as UnknownRecord;
@@ -126,127 +130,54 @@ OnvifSoap.prototype._parseResponseResult = function (method_name: string, res: U
   }
 };
 
-OnvifSoap.prototype._request = function (this: OnvifSoapState, oxaddr: URL, soap: string) {
-  const promise = new Promise<string>((resolve, reject) => {
-    let settled = false;
-    const resolveOnce = (value: string): void => {
-      if (!settled) {
-        settled = true;
-        resolve(value);
-      }
-    };
-    const rejectOnce = (error: Error): void => {
-      if (!settled) {
-        settled = true;
-        reject(error);
-      }
-    };
-    const post_opts: RequestOptions = {
-      protocol: oxaddr.protocol,
-      //auth    : oxaddr.auth,
-      hostname: oxaddr.hostname,
-      port    : getRequestPort(oxaddr.protocol, oxaddr.port),
-      path    : oxaddr.pathname + oxaddr.search,
-      method  : 'POST',
-      headers: {
-        //'Content-Type': 'application/soap+xml; charset=utf-8; action="http://www.onvif.org/ver10/device/wsdl/GetScopes"',
-        'Content-Type': 'application/soap+xml; charset=utf-8;',
-        'Content-Length': Buffer.byteLength(soap)
-      }
-    };
-
-    const httpModule = (oxaddr.protocol === 'https:') ? mHttps : mHttp;
-    let req: import('http').ClientRequest | null = httpModule.request(post_opts, (res: IncomingMessage) => {
-      res.setEncoding('utf8');
-      let xml = '';
-      res.on('data', (chunk: string) => {
-        xml += chunk;
-      });
-      res.on('error', (error: Error) => {
-        rejectOnce(new Error('Network Error: ' + error.message));
-      });
-      res.on('aborted', () => {
-        rejectOnce(new Error('Network Error: Response aborted'));
-      });
-      res.on('end', () => {
-        if(req) {
-          req.removeAllListeners('error');
-          req.removeAllListeners('timeout');
-          req = null;
-        }
-        if(res.statusCode === 200) {
-          resolveOnce(xml);
-        } else {
-          const err = new Error(res.statusCode + ' ' + res.statusMessage);
-          const code = res.statusCode;
-          const text = res.statusMessage;
-          if(xml) {
-            this.parse(xml).then((parsed: UnknownRecord) => {
-              let msg = '';
-              try {
-                const faultText = (((parsed['Body'] as UnknownRecord)?.['Fault'] as UnknownRecord)?.['Reason'] as UnknownRecord)?.['Text'];
-                if (typeof(faultText) === 'string') {
-                  msg = faultText;
-                } else if (faultText && typeof(faultText) === 'object') {
-                  msg = (faultText as SoapFaultText)['_'] || '';
-                }
-              } catch(_error) {
-                // Ignore parsing errors
-              }
-              if(msg) {
-                rejectOnce(new Error(code + ' ' + text + ' - ' + msg));
-              } else {
-                rejectOnce(err);
-              }
-            }).catch((_error) => {
-              rejectOnce(err);
-            });
-          } else {
-            rejectOnce(err);
-          }
-        }
-      });
+// Most cameras authenticate the UsernameToken in the SOAP header, but newer ones
+// may demand HTTP Digest authentication instead. httpRequest() supports those by
+// answering the challenge they respond with.
+OnvifSoap.prototype._request = async function (this: OnvifSoapState, oxaddr: URL, soap: string) {
+  let response;
+  try {
+    response = await httpRequest({
+      url: oxaddr,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/soap+xml; charset=utf-8;' },
+      body: soap,
+      user: decodeURIComponent(oxaddr.username),
+      pass: decodeURIComponent(oxaddr.password),
+      timeout: this.HTTP_TIMEOUT,
+      deadline: this.HTTP_TIMEOUT * 3,
+      maxSize: MAX_RESPONSE_SIZE,
+      // ONVIF has a digest of its own, so no camera needs the bare password.
+      allowBasicAuth: oxaddr.protocol === 'https:'
     });
+  } catch (error) {
+    throw new Error('Network Error: ' + (error as Error).message, { cause: error });
+  }
 
-    req.setTimeout(this.HTTP_TIMEOUT);
+  const xml = response.body.toString('utf8');
+  if(response.statusCode === 200) {
+    return xml;
+  }
 
-    req.on('timeout', () => {
-      req?.destroy();
-    });
+  const status = `${response.statusCode} ${response.statusMessage}`;
+  const [reason, code] = await this.parse(xml).then((parsed) => [this._getFaultReason(parsed), this._getFaultCode(parsed)], () => ['', '']);
+  throw createCameraError(reason ? `${status} - ${reason}` : status, `${status} ${reason} ${code}`);
+};
 
-    req.on('error', (error: Error) => {
-      req?.removeAllListeners('error');
-      req?.removeAllListeners('timeout');
-      req = null;
-      rejectOnce(new Error('Network Error: ' + (error ? error.message : '')));
-    });
-
-    req?.write(soap, 'utf8');
-    req?.end();
-  });
-  return promise;
+OnvifSoap.prototype._getFaultCode = function (r: UnknownRecord): string {
+  const code = getChild(getChild(getChild(r, 'Body'), 'Fault'), 'Code');
+  const subcode = getChild(code, 'Subcode');
+  return [code, subcode, getChild(subcode, 'Subcode')]
+    .map((element) => getText(getChild(element, 'Value')))
+    .filter(Boolean)
+    .join(' ');
 };
 
 OnvifSoap.prototype._getFaultReason = function (r: UnknownRecord): string {
-  let reason = '';
-  try {
-    const reason_el = ((r['Body'] as UnknownRecord)?.['Fault'] as UnknownRecord)?.['Reason'] as UnknownRecord;
-    if(reason_el['Text']) {
-      reason = String(reason_el['Text']);
-    } else {
-      const code_el = ((r['Body'] as UnknownRecord)?.['Fault'] as UnknownRecord)?.['Code'] as UnknownRecord;
-      if(code_el['Value']) {
-        reason = String(code_el['Value']);
-        const subcode_el = code_el['Subcode'] as UnknownRecord;
-        if(subcode_el['Value']) {
-          reason += ' ' + String(subcode_el['Value']);
-        }
-      }
-    }
-  } catch(_error) {
-    // Ignore parsing errors
-  }
-  return reason;
+  const fault = getChild(getChild(r, 'Body'), 'Fault');
+  return getText(getChild(getChild(fault, 'Reason'), 'Text'))
+    || this._getFaultCode(r)
+    || getText(getChild(fault, 'faultstring')) // SOAP 1.1
+    || (fault ? 'The camera reported an unspecified fault' : '');
 };
 
 /* ------------------------------------------------------------------
@@ -348,6 +279,12 @@ OnvifSoap.prototype.isInvalidValue = function (this: OnvifSoapState, value: unkn
     }
   }
   return '';
+};
+
+// Unlike other values, credentials may contain any character: they are escaped
+// when they are written into a message.
+OnvifSoap.prototype.isInvalidCredential = function (value: unknown): string {
+  return value === undefined || typeof value === 'string' ? '' : 'The type of the value must be "string".';
 };
 
 OnvifSoap.prototype._getTypeOfValue = function (value: unknown): string {

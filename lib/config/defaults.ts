@@ -18,7 +18,8 @@ module.exports = {
   snapshot: {
     defaultInterval: 1000,  // milliseconds
     maxSize: 10485760,      // 10MB
-    timeout: 5000
+    timeout: 5000,          // milliseconds the camera may stay silent
+    deadline: 15000         // milliseconds for the whole image
   },
 
   ptz: {
@@ -34,6 +35,9 @@ module.exports = {
 
   websocket: {
     pingInterval: 30000,    // milliseconds between liveness and authorization checks
+    // A client that is moving a camera is watched much more closely.
+    movingPingInterval: 1000,
+    movingTimeout: 5000,    // milliseconds without a sign of life until the camera is stopped
     closeTimeout: 2000,     // milliseconds to wait for a client to acknowledge closing
     maxPayload: 65536       // bytes; commands are tiny JSON objects
   }

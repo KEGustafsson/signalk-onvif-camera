@@ -1,203 +1,131 @@
-import { EventEmitter } from 'events';
 import { createHash } from 'crypto';
-import type { IncomingMessage } from 'http';
 
-import type { HttpAuthRequestOptions } from '../lib/types';
+import { createAuthorization, parseChallenges, selectChallenge } from '../lib/modules/http-auth';
+import type { AuthChallenge } from '../lib/modules/http-auth';
 
-interface MockAuthRequest extends EventEmitter {
-  end: jest.Mock<void, []>;
+const request = { method: 'GET', uri: '/dir/index.html', body: '', user: 'Mufasa', pass: 'Circle of Life' };
+
+function select(header: string): AuthChallenge {
+  const challenge = selectChallenge(parseChallenges(header), true);
+  if (!challenge) {
+    throw new Error('No challenge was selected');
+  }
+  return challenge;
 }
 
-interface MockAuthResponse extends EventEmitter {
-  statusCode: number;
-  headers: {
-    'www-authenticate'?: string | string[];
-  };
-  resume: jest.Mock<void, []>;
+function field(authorization: string, name: string): string | undefined {
+  const match = authorization.match(new RegExp(`(?:^Digest |, )${name}=(?:"((?:[^"\\\\]|\\\\.)*)"|([^,]*))`));
+  return match?.[1] ?? match?.[2];
 }
 
-interface RequestInvocation {
-  options: HttpAuthRequestOptions;
-  callback: (res: IncomingMessage) => void;
-  request: MockAuthRequest;
-}
-
-const requestInvocations: RequestInvocation[] = [];
-const mockHttpRequest = jest.fn<import('http').ClientRequest, [HttpAuthRequestOptions, (res: IncomingMessage) => void]>();
-
-jest.mock('http', () => ({
-  request: (...args: Parameters<typeof mockHttpRequest>) => mockHttpRequest(...args)
-}));
-
-jest.mock('https', () => ({
-  request: jest.fn()
-}));
-
-function cloneOptions(options: HttpAuthRequestOptions): HttpAuthRequestOptions {
-  return {
-    ...options,
-    headers: Array.isArray(options.headers)
-      ? [...options.headers]
-      : options.headers
-        ? { ...options.headers }
-        : undefined
-  };
-}
-
-function createDigestChallengeResponse(): MockAuthResponse {
-  const response = new EventEmitter() as MockAuthResponse;
-  response.statusCode = 401;
-  response.headers = {
-    'www-authenticate': 'Digest realm="Test Realm", nonce="abc123", qop="auth", algorithm=MD5'
-  };
-  response.resume = jest.fn();
-  return response;
-}
-
-describe('http-auth module', () => {
-  beforeEach(() => {
-    requestInvocations.length = 0;
-    mockHttpRequest.mockReset();
-    mockHttpRequest.mockImplementation((options, callback) => {
-      const request = new EventEmitter() as MockAuthRequest;
-      request.end = jest.fn();
-      requestInvocations.push({
-        options: cloneOptions(options),
-        callback,
-        request
-      });
-      return request as unknown as import('http').ClientRequest;
-    });
+describe('parseChallenges', () => {
+  test('parses quoted values containing commas, equals signs and escapes', () => {
+    expect(parseChallenges('Digest realm="Cameras, \\"Office\\" a=b", nonce="n==", qop="auth,auth-int", algorithm=MD5')).toEqual([{
+      scheme: 'digest',
+      params: { realm: 'Cameras, \\"Office\\" a=b', nonce: 'n==', qop: 'auth,auth-int', algorithm: 'MD5' }
+    }]);
   });
 
-  test('keeps digest auth state isolated across concurrent requests', () => {
-    const auth = require('../lib/modules/http-auth') as {
-      request(options: HttpAuthRequestOptions, callback: (res: IncomingMessage) => void): import('http').ClientRequest;
-    };
-
-    auth.request({
-      protocol: 'http:',
-      hostname: 'camera-a',
-      path: '/snapshot/a',
-      method: 'GET',
-      auth: 'user-a:pass-a'
-    }, jest.fn());
-
-    auth.request({
-      protocol: 'http:',
-      hostname: 'camera-b',
-      path: '/snapshot/b',
-      method: 'GET',
-      auth: 'user-b:pass-b'
-    }, jest.fn());
-
-    requestInvocations[0].callback(createDigestChallengeResponse() as unknown as IncomingMessage);
-    requestInvocations[1].callback(createDigestChallengeResponse() as unknown as IncomingMessage);
-
-    const firstRetryAuthorization = requestInvocations[2].options.headers as { Authorization?: string };
-    const secondRetryAuthorization = requestInvocations[3].options.headers as { Authorization?: string };
-
-    expect(firstRetryAuthorization.Authorization).toContain('username="user-a"');
-    expect(firstRetryAuthorization.Authorization).toContain('uri="/snapshot/a"');
-    expect(secondRetryAuthorization.Authorization).toContain('username="user-b"');
-    expect(secondRetryAuthorization.Authorization).toContain('uri="/snapshot/b"');
+  test('separates challenges that Node.js joined into one header', () => {
+    const challenges = parseChallenges('Basic realm="x", Digest realm="a", nonce="1", algorithm=SHA-256, Digest realm="a", nonce="2", algorithm=MD5');
+    expect(challenges.map(({ scheme, params }) => [scheme, params.nonce])).toEqual([['basic', undefined], ['digest', '1'], ['digest', '2']]);
   });
 
-  test('emits retry request errors on the original request', () => {
-    const responseCallback = jest.fn();
-    const auth = require('../lib/modules/http-auth') as {
-      request(options: HttpAuthRequestOptions, callback: (res: IncomingMessage) => void): import('http').ClientRequest;
-    };
+  test('tolerates missing, empty and malformed headers', () => {
+    expect(parseChallenges(undefined)).toEqual([]);
+    expect(parseChallenges('')).toEqual([]);
+    expect(parseChallenges('realm="no scheme"')).toEqual([]);
+    expect(parseChallenges('Digest realm="unterminated')).toHaveLength(1);
+  });
+});
 
-    const request = auth.request({
-      protocol: 'http:',
-      hostname: 'camera-a',
-      path: '/snapshot/a',
-      method: 'GET',
-      auth: 'user-a:pass-a'
-    }, responseCallback);
-
-    const errorListener = jest.fn();
-    request.on('error', errorListener);
-
-    requestInvocations[0].callback(createDigestChallengeResponse() as unknown as IncomingMessage);
-    requestInvocations[1].request.emit('error', new Error('retry failed'));
-
-    expect(errorListener).toHaveBeenCalledWith(expect.objectContaining({
-      message: 'retry failed'
-    }));
-    expect(responseCallback).not.toHaveBeenCalled();
+describe('selectChallenge', () => {
+  test('prefers Digest over Basic, whatever the order', () => {
+    expect(select('Basic realm="x", Digest realm="x", nonce="1"').scheme).toBe('digest');
+    expect(select('Digest realm="x", nonce="1", Basic realm="x"').scheme).toBe('digest');
   });
 
-  test('omits qop fields when the digest challenge does not provide qop', () => {
-    const auth = require('../lib/modules/http-auth') as {
-      request(options: HttpAuthRequestOptions, callback: (res: IncomingMessage) => void): import('http').ClientRequest;
-    };
-
-    auth.request({
-      protocol: 'http:',
-      hostname: 'camera-a',
-      path: '/snapshot/a',
-      method: 'GET',
-      auth: 'user-a:pass-a'
-    }, jest.fn());
-
-    const response = new EventEmitter() as MockAuthResponse;
-    response.statusCode = 401;
-    response.headers = {
-      'www-authenticate': 'Digest realm="Test Realm", nonce="abc123", opaque="opaque-token", algorithm=MD5-sess'
-    };
-    response.resume = jest.fn();
-
-    requestInvocations[0].callback(response as unknown as IncomingMessage);
-
-    const retryAuthorization = requestInvocations[1].options.headers as { Authorization?: string };
-    expect(retryAuthorization.Authorization).toContain('opaque="opaque-token"');
-    expect(retryAuthorization.Authorization).not.toContain('qop=');
-    expect(retryAuthorization.Authorization).not.toContain('nc=');
-    expect(retryAuthorization.Authorization).not.toContain('cnonce=');
+  test('skips Digest challenges it cannot answer', () => {
+    expect(select('Digest nonce="1", algorithm=FOO-1, Digest nonce="2", algorithm=MD5').params.nonce).toBe('2');
+    expect(select('Digest nonce="1", algorithm=FOO-1, Basic realm="x"').scheme).toBe('basic');
+    expect(selectChallenge(parseChallenges('Digest nonce="1", algorithm=FOO-1'), true)).toBeUndefined();
+    expect(selectChallenge(parseChallenges('Digest nonce="1", qop="unknown"'), true)).toBeUndefined();
+    expect(selectChallenge(parseChallenges('Negotiate'), true)).toBeUndefined();
   });
 
-  test('selects a digest challenge when multiple auth headers are present', () => {
-    const auth = require('../lib/modules/http-auth') as {
-      request(options: HttpAuthRequestOptions, callback: (res: IncomingMessage) => void): import('http').ClientRequest;
-    };
+  test('ignores Basic unless it is allowed', () => {
+    expect(selectChallenge(parseChallenges('Basic realm="x"'), false)).toBeUndefined();
+  });
+});
 
-    auth.request({
-      protocol: 'http:',
-      hostname: 'camera-a',
-      path: '/snapshot/a',
-      method: 'GET',
-      auth: 'user-a:pass-a'
-    }, jest.fn());
+describe('createAuthorization', () => {
+  // Checks a response against a straightforward reading of RFC 7616.
+  function expectedResponse(authorization: string, algorithm: string, a2: string): string {
+    const hash = (value: string): string => createHash(algorithm).update(value).digest('hex');
+    const value = (name: string): string => field(authorization, name) ?? '';
+    return hash([
+      hash(`${request.user}:${value('realm')}:${request.pass}`),
+      value('nonce'), value('nc'), value('cnonce'), value('qop'), hash(a2)
+    ].join(':'));
+  }
 
-    const response = new EventEmitter() as MockAuthResponse;
-    response.statusCode = 401;
-    response.headers = {
-      'www-authenticate': [
-        'Basic realm="Fallback"',
-        'Digest realm="Test Realm", nonce="abc123", qop="auth", algorithm=MD5'
-      ]
-    };
-    response.resume = jest.fn();
-
-    requestInvocations[0].callback(response as unknown as IncomingMessage);
-
-    const retryAuthorization = requestInvocations[1].options.headers as { Authorization?: string };
-    expect(retryAuthorization.Authorization).toContain('Digest ');
-    expect(retryAuthorization.Authorization).toContain('username="user-a"');
+  test.each([['MD5', 'md5'], ['SHA-256', 'sha256'], ['SHA-512-256', 'sha512-256']])('answers a %s challenge', (algorithm, hashName) => {
+    const authorization = createAuthorization(select(`Digest realm="r", nonce="n", opaque="o", qop="auth", algorithm=${algorithm}`), request, 10, 'c1');
+    expect(field(authorization, 'nc')).toBe('0000000a');
+    expect(field(authorization, 'algorithm')).toBe(algorithm);
+    expect(field(authorization, 'opaque')).toBe('o');
+    expect(field(authorization, 'response')).toBe(expectedResponse(authorization, hashName, 'GET:/dir/index.html'));
   });
 
-  test('uses the digest challenge hash algorithm instead of forcing sha256', () => {
-    const auth = require('../lib/modules/http-auth') as {
-      _createHash(algo: string | undefined, data: string): string;
-    };
+  test('covers the body when only auth-int is offered', () => {
+    const authorization = createAuthorization(select('Digest realm="r", nonce="n", qop="auth-int"'), { ...request, body: 'hello' }, 1, 'c1');
+    const bodyHash = createHash('md5').update('hello').digest('hex');
+    expect(field(authorization, 'qop')).toBe('auth-int');
+    expect(field(authorization, 'response')).toBe(expectedResponse(authorization, 'md5', `GET:/dir/index.html:${bodyHash}`));
+  });
 
-    expect(auth._createHash('SHA-512', 'camera-auth')).toBe(
-      createHash('sha512').update('camera-auth', 'utf8').digest('hex')
+  test('matches the RFC 2617 example for challenges without qop', () => {
+    const authorization = createAuthorization(
+      select('Digest realm="testrealm@host.com", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093"'),
+      { ...request, pass: 'Circle Of Life' },
+      1,
+      'c1'
     );
-    expect(auth._createHash('SHA-512-SESS', 'camera-auth')).toBe(
-      createHash('sha512').update('camera-auth', 'utf8').digest('hex')
-    );
+    expect(field(authorization, 'response')).toBe('670fd8c2df070c60b045671b8b24ff02');
+    expect(authorization).not.toMatch(/qop=|nc=|cnonce=/);
+  });
+
+  test('uses the client nonce in session algorithms', () => {
+    const authorization = createAuthorization(select('Digest realm="r", nonce="n", qop="auth", algorithm=MD5-sess'), request, 1, 'c1');
+    const md5 = (value: string): string => createHash('md5').update(value).digest('hex');
+    const cnonce = field(authorization, 'cnonce');
+    const ha1 = md5(`${md5('Mufasa:r:Circle of Life')}:n:${cnonce}`);
+    expect(field(authorization, 'response')).toBe(md5(`${ha1}:n:00000001:${cnonce}:auth:${md5('GET:/dir/index.html')}`));
+  });
+
+  test('escapes the user name so that it cannot inject other fields', () => {
+    const authorization = createAuthorization(select('Digest realm="r", nonce="n"'), { ...request, user: 'a", uri="/x' }, 1, 'c1');
+    expect(authorization).toMatch(/^Digest username="a\\", uri=\\"\/x", realm="r", /);
+  });
+
+  test('sends and hashes other than ASCII characters as UTF-8', () => {
+    // As Node.js presents a header with UTF-8 bytes.
+    const realm = Buffer.from('skärgård').toString('latin1');
+    const authorization = createAuthorization(select(`Digest realm="${realm}", nonce="n"`), { ...request, user: 'łódź' }, 1, 'c1');
+    expect(Buffer.from(authorization, 'latin1').toString('utf8')).toContain('username="łódź", realm="skärgård"');
+    const md5 = (value: string): string => createHash('md5').update(value).digest('hex');
+    expect(field(authorization, 'response')).toBe(md5(`${md5('łódź:skärgård:Circle of Life')}:n:${md5('GET:/dir/index.html')}`));
+  });
+
+  test('hashes a realm without the backslashes that escape it, but returns it unchanged', () => {
+    const authorization = createAuthorization(select('Digest realm="the \\"bow\\"", nonce="n"'), request, 1, 'c1');
+    expect(authorization).toContain('realm="the \\"bow\\""');
+    const md5 = (value: string): string => createHash('md5').update(value).digest('hex');
+    expect(field(authorization, 'response')).toBe(md5(`${md5('Mufasa:the "bow":Circle of Life')}:n:${md5('GET:/dir/index.html')}`));
+  });
+
+  test('encodes Basic credentials as UTF-8', () => {
+    const authorization = createAuthorization(select('Basic realm="r"'), { ...request, user: 'jörg', pass: 'pä:ss' }, 1, '');
+    expect(Buffer.from(authorization.replace('Basic ', ''), 'base64').toString('utf8')).toBe('jörg:pä:ss');
   });
 });

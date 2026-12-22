@@ -22,6 +22,8 @@ export interface FakeCameraOptions {
   /** How snapshot requests must be authenticated. */
   snapshotAuth?: 'none' | 'basic' | 'digest';
   ptz?: boolean;
+  /** The origin in the URLs that the camera reports, when it does not know its own. */
+  reportedOrigin?: string;
   onSnapshot?(request: IncomingMessage, response: ServerResponse): void;
 }
 
@@ -50,10 +52,16 @@ function unescapeXml(value: string): string {
 
 export class FakeCamera {
   public readonly requests: FakeCameraRequest[] = [];
+  /** Milliseconds a SOAP operation takes before the camera carries it out. */
+  public readonly latency: Record<string, number> = {};
   /** SOAP operations that have been requested but not carried out yet. */
   public readonly pendingActions = new Set<string>();
   private readonly gates = new Map<string, Promise<void>>();
-  private readonly options: Required<Omit<FakeCameraOptions, 'onSnapshot'>> & Pick<FakeCameraOptions, 'onSnapshot'>;
+  /** SOAP operations that the camera currently refuses to carry out. */
+  public readonly rejectedActions = new Set<string>();
+  /** Remains valid after the camera has stopped, for requests still in progress. */
+  public port = 0;
+  private readonly options: Required<Omit<FakeCameraOptions, 'onSnapshot' | 'reportedOrigin'>> & Pick<FakeCameraOptions, 'onSnapshot' | 'reportedOrigin'>;
   private readonly server: Server;
   private readonly nonces = new Map<string, number>();
 
@@ -69,18 +77,15 @@ export class FakeCamera {
     this.server = createServer((request, response) => this.handle(request, response));
   }
 
-  public async start(): Promise<this> {
-    await new Promise<void>((resolve) => this.server.listen(0, '127.0.0.1', resolve));
+  public async start(port = 0): Promise<this> {
+    await new Promise<void>((resolve) => this.server.listen(port, '127.0.0.1', resolve));
+    this.port = (this.server.address() as AddressInfo).port;
     return this;
   }
 
   public async stop(): Promise<void> {
     this.server.closeAllConnections?.();
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
-  }
-
-  public get port(): number {
-    return (this.server.address() as AddressInfo).port;
   }
 
   public get xaddr(): string {
@@ -102,9 +107,6 @@ export class FakeCamera {
     };
   }
 
-  /** Loses the connection of every request for a SOAP operation after carrying it out. */
-  public readonly lostActions = new Set<string>();
-
   /** Names of the SOAP operations that were accepted, in order. */
   public get actions(): string[] {
     return this.requests
@@ -122,10 +124,10 @@ export class FakeCamera {
       } else {
         const action = body.match(/<s:Body><(?:\w+:)?(\w+)/)?.[1] ?? 'Unknown';
         this.pendingActions.add(action);
-        void Promise.resolve(this.gates.get(action)).then(() => {
+        void Promise.resolve(this.gates.get(action)).then(() => setTimeout(() => {
           this.pendingActions.delete(action);
           this.handleSoap(request, response, action, body);
-        });
+        }, this.latency[action] ?? 0));
       }
     });
   }
@@ -165,11 +167,13 @@ export class FakeCamera {
       }
     }
 
-    this.record(request, 'soap', action, body, 200);
-    if (this.lostActions.has(action)) {
-      response.destroy();
+    if (this.rejectedActions.has(action)) {
+      this.record(request, 'soap', action, body, 400);
+      this.sendSoap(response, 400, '<s:Fault><s:Reason><s:Text xml:lang="en">Action failed</s:Text></s:Reason></s:Fault>');
       return;
     }
+
+    this.record(request, 'soap', action, body, 200);
     this.sendSoap(response, 200, this.soapResponse(action));
   }
 
@@ -181,7 +185,7 @@ export class FakeCamera {
   }
 
   private soapResponse(action: string): string {
-    const base = `http://127.0.0.1:${this.port}`;
+    const base = this.options.reportedOrigin ?? `http://127.0.0.1:${this.port}`;
     switch (action) {
       case 'GetSystemDateAndTime': {
         const now = new Date();
@@ -192,6 +196,7 @@ export class FakeCamera {
       }
       case 'GetCapabilities':
         return '<GetCapabilitiesResponse><Capabilities>'
+          + `<Device><XAddr>${base}/onvif/device_service</XAddr></Device>`
           + `<Media><XAddr>${base}/onvif/media</XAddr></Media>`
           + (this.options.ptz ? `<PTZ><XAddr>${base}/onvif/ptz</XAddr></PTZ>` : '')
           + '</Capabilities></GetCapabilitiesResponse>';
@@ -199,7 +204,9 @@ export class FakeCamera {
         return '<GetDeviceInformationResponse><Manufacturer>Fake</Manufacturer><Model>Camera</Model></GetDeviceInformationResponse>';
       case 'GetProfiles':
         return '<GetProfilesResponse>'
-          + '<Profiles token="main"><Name>Main</Name></Profiles>'
+          + '<Profiles token="main"><Name>Main</Name><VideoEncoderConfiguration token="v"><Encoding>H264</Encoding>'
+          + '<Resolution><Width>1920</Width><Height>1080</Height></Resolution><RateControl><FrameRateLimit>25</FrameRateLimit></RateControl>'
+          + '</VideoEncoderConfiguration></Profiles>'
           + '<Profiles token="sub"><Name>Sub</Name></Profiles>'
           + '</GetProfilesResponse>';
       case 'GetStreamUri':
@@ -235,6 +242,10 @@ export class FakeCamera {
       return false;
     }
     const field = (name: string): string => header.match(new RegExp(`\\b${name}="?([^",]*)`))?.[1] ?? '';
+    const quotedUser = Buffer.from(user.replace(/(["\\])/g, '\\$1'), 'utf8').toString('latin1');
+    if (!header.includes(`username="${quotedUser}"`)) {
+      return false;
+    }
     const lastCount = this.nonces.get(field('nonce'));
     const count = parseInt(field('nc'), 16);
     if (lastCount === undefined || !(count > lastCount)) {

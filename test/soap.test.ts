@@ -1,95 +1,62 @@
-import { EventEmitter } from 'events';
-import type { IncomingMessage, RequestOptions } from 'http';
+import type { OnvifSoapLike } from '../lib/types';
+import { startHttpServer } from './helpers/http-server';
+import type { TestServer } from './helpers/http-server';
 
-interface MockSoapResponse extends EventEmitter {
-  statusCode: number;
-  statusMessage: string;
-  headers: Record<string, string>;
-  setEncoding: jest.Mock<void, [BufferEncoding]>;
+const soap = require('../lib/modules/soap') as OnvifSoapLike;
+
+function envelope(body: string): string {
+  return `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>${body}</s:Body></s:Envelope>`;
 }
-
-interface MockSoapRequest extends EventEmitter {
-  setTimeout: jest.Mock<void, [number]>;
-  write: jest.Mock<void, [string, BufferEncoding]>;
-  end: jest.Mock<void, []>;
-  destroy: jest.Mock<void, []>;
-}
-
-interface OnvifSoapInternal {
-  _request(oxaddr: URL, soap: string): Promise<string>;
-}
-
-const mockHttpsRequest = jest.fn<import('http').ClientRequest, [RequestOptions, (res: IncomingMessage) => void]>();
-
-jest.mock('http', () => ({
-  request: jest.fn()
-}));
-
-jest.mock('https', () => ({
-  request: (...args: Parameters<typeof mockHttpsRequest>) => mockHttpsRequest(...args)
-}));
 
 describe('soap module', () => {
-  beforeEach(() => {
-    mockHttpsRequest.mockReset();
+  let server: TestServer | undefined;
+
+  async function request(status: number, body: string): Promise<unknown> {
+    server = await startHttpServer((_request, response) => {
+      response.writeHead(status);
+      response.end(body);
+    });
+    return soap.requestCommand(new URL(server.url + '/onvif/device_service'), 'GetThing', '<soap/>');
+  }
+
+  afterEach(async () => {
+    await server?.close();
+    server = undefined;
   });
 
-  test('_request uses the HTTPS default port and preserves the query string', async () => {
-    let capturedOptions: RequestOptions | null = null;
-    mockHttpsRequest.mockImplementation((options, callback) => {
-      capturedOptions = options;
-      const req = new EventEmitter() as MockSoapRequest;
-      req.setTimeout = jest.fn();
-      req.write = jest.fn();
-      req.destroy = jest.fn();
-      req.end = jest.fn(() => {
-        const res = new EventEmitter() as MockSoapResponse;
-        res.statusCode = 200;
-        res.statusMessage = 'OK';
-        res.headers = {};
-        res.setEncoding = jest.fn();
-        callback(res as unknown as IncomingMessage);
-        res.emit('data', '<ok/>');
-        res.emit('end');
-      });
-      return req as unknown as import('http').ClientRequest;
-    });
-
-    const soap = require('../lib/modules/soap') as OnvifSoapInternal;
-    const response = await soap._request(new URL('https://camera.example/onvif/device_service?mode=1'), '<soap/>');
-
-    if(capturedOptions === null) {
-      throw new Error('Expected SOAP request options to be captured');
-    }
-    const requestOptions = capturedOptions as RequestOptions;
-
-    expect(requestOptions.protocol).toBe('https:');
-    expect(requestOptions.port).toBe(443);
-    expect(requestOptions.path).toBe('/onvif/device_service?mode=1');
-    expect(response).toBe('<ok/>');
+  test('returns the parsed response of a successful command', async () => {
+    await expect(request(200, envelope('<x:GetThingResponse><x:Name>a</x:Name></x:GetThingResponse>')))
+      .resolves.toMatchObject({ data: { GetThingResponse: { Name: 'a' } } });
   });
 
-  test('_request rejects when the response is aborted mid-stream', async () => {
-    mockHttpsRequest.mockImplementation((_options, callback) => {
-      const req = new EventEmitter() as MockSoapRequest;
-      req.setTimeout = jest.fn();
-      req.write = jest.fn();
-      req.destroy = jest.fn();
-      req.end = jest.fn(() => {
-        const res = new EventEmitter() as MockSoapResponse;
-        res.statusCode = 200;
-        res.statusMessage = 'OK';
-        res.headers = {};
-        res.setEncoding = jest.fn();
-        callback(res as unknown as IncomingMessage);
-        res.emit('aborted');
-      });
-      return req as unknown as import('http').ClientRequest;
-    });
+  test.each([
+    ['a reason with attributes', '<s:Fault><s:Reason><s:Text xml:lang="en">Not allowed</s:Text></s:Reason></s:Fault>', 'Not allowed'],
+    ['a plain reason', '<s:Fault><s:Reason><s:Text>Not allowed</s:Text></s:Reason></s:Fault>', 'Not allowed'],
+    ['several translations', '<s:Fault><s:Reason><s:Text xml:lang="en">First</s:Text><s:Text xml:lang="fi">Toinen</s:Text></s:Reason></s:Fault>', 'First'],
+    ['only codes', '<s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>ter:NotAuthorized</s:Value></s:Subcode></s:Code></s:Fault>', 's:Sender ter:NotAuthorized'],
+    ['a SOAP 1.1 fault', '<s:Fault><faultcode>s:Client</faultcode><faultstring>Bad request</faultstring></s:Fault>', 'Bad request'],
+    ['an empty fault', '<s:Fault/>', 'unsupported|unspecified|not support']
+  ])('reports %s', async (_name, fault, message) => {
+    await expect(request(200, envelope(fault))).rejects.toThrow(new RegExp(message));
+  });
 
-    const soap = require('../lib/modules/soap') as OnvifSoapInternal;
+  test('combines the HTTP status with the fault reason', async () => {
+    await expect(request(400, envelope('<s:Fault><s:Reason><s:Text xml:lang="en">Sender not authorized</s:Text></s:Reason></s:Fault>')))
+      .rejects.toThrow('400 Bad Request - Sender not authorized');
+  });
 
-    await expect(soap._request(new URL('https://camera.example/onvif/device_service'), '<soap/>'))
-      .rejects.toThrow('Network Error: Response aborted');
+  test('reports the HTTP status when an error response is not XML', async () => {
+    await expect(request(500, 'oops')).rejects.toThrow(/^500 Internal Server Error$/);
+  });
+
+  test.each(['', '<html>', envelope('<OtherResponse/>')])('rejects the unusable response %p', async (body) => {
+    await expect(request(200, body)).rejects.toThrow();
+  });
+
+  test('accepts any characters in credentials but still guards other values', () => {
+    expect(soap.isInvalidCredential('p<ä>&"')).toBe('');
+    expect(soap.isInvalidCredential(undefined)).toBe('');
+    expect(soap.isInvalidCredential(5)).not.toBe('');
+    expect(soap.isInvalidValue('p<ä>', 'string')).not.toBe('');
   });
 });

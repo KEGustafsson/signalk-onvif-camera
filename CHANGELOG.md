@@ -29,4 +29,26 @@
 - v1.4.0:
   - Security: the camera WebSocket now requires a Signal K login when server security is enabled. Previously anyone who could reach the server could view and move cameras. All users should upgrade
   - Read-only and read/write users can view camera images on servers that support per-route access levels (2.31+)
+  - The camera is stopped within seconds when the client that is moving it disconnects or loses the network
   - The webapp asks the user to log in when that is required
+  - Security: camera passwords are no longer sent in clear text with every snapshot request, and only images are accepted as snapshots
+  - Fix a malformed authentication header from a camera crashing the Signal K server
+  - Fix passwords and user names containing `<`, `>` or non-ASCII characters
+  - Support cameras that require HTTP Digest authentication for ONVIF commands, SHA-256 digests or offer several authentication methods
+  - Fetch snapshots with one request instead of two from cameras that use Digest authentication
+  - Give up on cameras that stop responding instead of waiting forever
+  - Carry out PTZ commands in order, so that a quick tap can no longer leave the camera moving
+  - Fix "[object Object]" error messages and the home position speed sent to cameras
+  - Cameras in the Camera List work even when discovery cannot find them, for example over a VPN or from a container
+  - Support cameras with host names, IPv6 addresses or a shared IP address, and use the display names of the Camera List
+  - Search for cameras on all networks of the server, not only the default one
+  - A camera is no longer dropped from the list when one discovery reply is lost
+  - Several viewers of a camera share its images, so the load on the camera does not grow with their number
+  - Fix unlimited memory use by MJPEG viewers on slow connections, and show each image as soon as it has arrived
+  - Retry unreachable cameras at a sensible pace, and reconnect to cameras that come back. Video streams go on by themselves then
+  - Try a rejected password ever less often, as cameras lock the account after a few attempts
+  - Recover when the clock of the server is corrected, which made cameras refuse all commands until they were connected again
+  - If an address in the Camera List has a port, exactly that port is used. Leave it out to let the plugin find it
+  - Connecting to a camera no longer interrupts other viewers
+  - Snapshot and stream URLs connect to the camera when needed, so that they work after a server restart
+  - Publish cameras to Signal K whenever they are connected, and show the number of cameras in the plugin status

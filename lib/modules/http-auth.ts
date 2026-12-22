@@ -1,247 +1,146 @@
-/* ------------------------------------------------------------------
-* node-onvif - http-auth.js
-*
-* Copyright (c) 2016, Futomi Hatano, All rights reserved.
-* Released under the MIT license
-* Date: 2017-08-26
- * ---------------------------------------------------------------- */
-'use strict';
-import type { IncomingMessage } from 'http';
+/**
+ * HTTP authentication for cameras: parsing the challenges a camera sends and
+ * answering them (RFC 7616 Digest, RFC 7617 Basic).
+ */
 
-import type { DigestAuthHeader, HttpAuthRequestOptions } from '../types';
+import { createHash } from 'crypto';
 
-const mHttp = require('http') as typeof import('http');
-const mHttps = require('https') as typeof import('https');
-const mCrypto = require('crypto') as typeof import('crypto');
+export interface AuthChallenge {
+  /** Lower-case scheme name, e.g. "digest". */
+  scheme: string;
+  params: Record<string, string>;
+}
 
-interface DigestRequestState {
+export interface AuthRequestInfo {
+  method: string;
+  /** Request target exactly as sent on the request line. */
+  uri: string;
+  body: string;
   user: string;
   pass: string;
-  method: string;
-  path: string;
-  nonceCount: number;
-  options: HttpAuthRequestOptions;
 }
 
-interface OnvifHttpAuthState {
-  request(options: HttpAuthRequestOptions, callback: (res: IncomingMessage) => void): import('http').ClientRequest;
-  _createState(options: HttpAuthRequestOptions): DigestRequestState;
-  _handleHttpDigest(
-    http: typeof mHttp | typeof mHttps,
-    state: DigestRequestState,
-    authHeader: string,
-    callback: (res: IncomingMessage) => void,
-    initialRequest: import('http').ClientRequest
-  ): void;
-  _emitRequestError(request: import('http').ClientRequest, error: Error): void;
-  _createAuthReqHeaderValue(state: DigestRequestState, o: DigestAuthHeader): string;
-  _createCnonce(digit: number): string;
-  _createHash(algo: string | undefined, data: string): string;
-  _parseAuthHeader(h: string): DigestAuthHeader;
+// Digest algorithm names (without the "-sess" suffix) and their Node.js names.
+const HASH_ALGORITHMS: Record<string, string> = {
+  'MD5': 'md5',
+  'SHA-1': 'sha1',
+  'SHA': 'sha1',
+  'SHA-256': 'sha256',
+  'SHA-512-256': 'sha512-256',
+  'SHA-512': 'sha512'
+};
+
+// One scheme name, or one key=value parameter, with its leading separators.
+const CHALLENGE_TOKEN = /[\s,]*([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?:\s*(=)\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,]*)))?/y;
+
+function getHashName(algorithm: string | undefined): string | undefined {
+  return HASH_ALGORITHMS[(algorithm || 'MD5').toUpperCase().replace(/-SESS$/, '')];
 }
 
-interface OnvifHttpAuthConstructor {
-  new (): OnvifHttpAuthState;
-  prototype: OnvifHttpAuthState;
-}
-
-function getRealm(header: DigestAuthHeader): string {
-  return header.realm || header['Digest realm'] || '';
-}
-
-function getSelectedQop(qop: string | undefined): string | undefined {
+/** Picks the quality of protection to use, or null when none is supported. */
+function selectQop(qop: string | undefined): 'auth' | 'auth-int' | undefined | null {
   if (!qop) {
     return undefined;
   }
-
-  const qopList = qop.split(',').map((value) => value.trim()).filter(Boolean);
-  if (qopList.includes('auth')) {
+  const offered = qop.toLowerCase().split(',').map((value) => value.trim());
+  if (offered.includes('auth')) {
     return 'auth';
   }
-  return qopList[0];
+  return offered.includes('auth-int') ? 'auth-int' : null;
 }
 
-function isSessionAlgorithm(algorithm: string): boolean {
-  return algorithm.toUpperCase().endsWith('-SESS');
-}
-
-function getHashAlgorithmName(algorithm: string | undefined): string {
-  const normalized = (algorithm || 'MD5').toUpperCase();
-  const digestAlgorithm = normalized.endsWith('-SESS')
-    ? normalized.slice(0, -5)
-    : normalized;
-  const candidates = Array.from(new Set([
-    digestAlgorithm.toLowerCase(),
-    digestAlgorithm.toLowerCase().replace(/^md-?5$/, 'md5'),
-    digestAlgorithm.toLowerCase().replace(/^sha-(\d+)$/, 'sha$1'),
-    digestAlgorithm.toLowerCase().replace(/^sha-(\d+)-(\d+)$/, 'sha$1-$2')
-  ]));
-  const supportedAlgorithms = mCrypto.getHashes();
-  const hashAlgorithm = candidates.find((candidate) => supportedAlgorithms.includes(candidate));
-  if (!hashAlgorithm) {
-    throw new Error('Unsupported digest algorithm: ' + digestAlgorithm);
-  }
-  return hashAlgorithm;
-}
-
-/* ------------------------------------------------------------------
-* Constructor: OnvifHttpAuth()
-* ---------------------------------------------------------------- */
-const OnvifHttpAuth = function (this: OnvifHttpAuthState) {
-} as unknown as OnvifHttpAuthConstructor;
-
-/* ------------------------------------------------------------------
-* Method: request(options, callback)
-* ---------------------------------------------------------------- */
-OnvifHttpAuth.prototype.request = function (this: OnvifHttpAuthState, options: HttpAuthRequestOptions, callback: (res: IncomingMessage) => void) {
-  const state = this._createState(options);
-  const http = (options && options.protocol === 'https:') ? mHttps : mHttp;
-  const req = http.request(options, (res: IncomingMessage) => {
-    if(res.statusCode === 401 && res.headers['www-authenticate']) {
-      const authHeaderValue = res.headers['www-authenticate'];
-      const authHeaderList = Array.isArray(authHeaderValue)
-        ? authHeaderValue
-        : [authHeaderValue];
-      const authHeader = authHeaderList.find((header): header is string => typeof header === 'string' && header.match(/^Digest\b/i) !== null);
-      if(authHeader) {
-        res.resume();
-        this._handleHttpDigest(http, state, authHeader, callback, req);
-      } else {
-        callback(res);
-      }
+/**
+ * Parses a WWW-Authenticate header. Node.js joins repeated headers with commas,
+ * so one value may hold several challenges, for example Basic and Digest.
+ */
+export function parseChallenges(header: string | undefined): AuthChallenge[] {
+  const challenges: AuthChallenge[] = [];
+  const text = header ?? '';
+  CHALLENGE_TOKEN.lastIndex = 0;
+  for (let match = CHALLENGE_TOKEN.exec(text); match; match = CHALLENGE_TOKEN.exec(text)) {
+    const [, name, equals, quoted, plain] = match;
+    if (!equals) {
+      challenges.push({ scheme: name.toLowerCase(), params: Object.create(null) as Record<string, string> });
     } else {
-      callback(res);
+      const current = challenges[challenges.length - 1];
+      if (current) {
+        current.params[name.toLowerCase()] = quoted ?? plain;
+      }
     }
-  });
-  return req;
-};
+  }
+  return challenges;
+}
 
-OnvifHttpAuth.prototype._createState = function (this: OnvifHttpAuthState, options: HttpAuthRequestOptions): DigestRequestState {
-  let user = '';
-  let pass = '';
-  if(options.auth && typeof options.auth === 'string') {
-    const colonIdx = options.auth.indexOf(':');
-    user = colonIdx >= 0 ? options.auth.slice(0, colonIdx) : options.auth;
-    pass = colonIdx >= 0 ? options.auth.slice(colonIdx + 1) : '';
+/**
+ * Picks the challenge to answer: the first supported Digest challenge, since
+ * servers list them by preference, or else Basic, which reveals the password.
+ */
+export function selectChallenge(challenges: AuthChallenge[], allowBasic: boolean): AuthChallenge | undefined {
+  return challenges.find(({ scheme, params }) => (
+    scheme === 'digest' && Boolean(getHashName(params.algorithm)) && selectQop(params.qop) !== null
+  )) ?? (allowBasic ? challenges.find(({ scheme }) => scheme === 'basic') : undefined);
+}
+
+// Node.js represents header values as one character per byte, while cameras use
+// UTF-8 for user names and realms with other than ASCII characters.
+function toHeaderText(text: string): string {
+  return Buffer.from(text, 'utf8').toString('latin1');
+}
+
+function fromHeaderText(headerText: string): string {
+  return Buffer.from(headerText, 'latin1').toString('utf8');
+}
+
+function quote(value: string): string {
+  return '"' + value.replace(/(["\\])/g, '\\$1') + '"';
+}
+
+/**
+ * Creates the Authorization header value answering a challenge.
+ * @param nonceCount how many requests have used the challenge's nonce, including this one
+ * @param cnonce a random text of the client, the same for all these requests
+ */
+export function createAuthorization(challenge: AuthChallenge, request: AuthRequestInfo, nonceCount: number, cnonce: string): string {
+  const { user, pass } = request;
+  if (challenge.scheme === 'basic') {
+    return 'Basic ' + Buffer.from(`${user}:${pass}`, 'utf8').toString('base64');
   }
 
-  return {
-    user,
-    pass,
-    method: options.method && typeof options.method === 'string' ? options.method.toUpperCase() : 'GET',
-    path: options.path && typeof options.path === 'string' ? options.path : '',
-    nonceCount: 0,
-    options: {
-      ...options
-    }
-  };
-};
-
-OnvifHttpAuth.prototype._handleHttpDigest = function (
-  this: OnvifHttpAuthState,
-  http: typeof mHttp | typeof mHttps,
-  state: DigestRequestState,
-  authHeader: string,
-  callback: (res: IncomingMessage) => void,
-  initialRequest: import('http').ClientRequest
-) {
-  const o = this._parseAuthHeader(authHeader);
-  const existingHeaders = state.options.headers;
-  const headers = (!existingHeaders || Array.isArray(existingHeaders) ? {} : { ...existingHeaders }) as import('http').OutgoingHttpHeaders;
-  headers.Authorization = this._createAuthReqHeaderValue(state, o);
-  const retryOptions: HttpAuthRequestOptions = {
-    ...state.options,
-    headers
-  };
-  const retryRequest = http.request(retryOptions, callback);
-  retryRequest.on('error', (error: Error) => {
-    this._emitRequestError(initialRequest, error);
-  });
-  retryRequest.end();
-};
-
-OnvifHttpAuth.prototype._emitRequestError = function (this: OnvifHttpAuthState, request: import('http').ClientRequest, error: Error): void {
-  if(request.listenerCount('error') > 0) {
-    request.emit('error', error);
+  const { algorithm, nonce = '', opaque, realm = '' } = challenge.params;
+  const hashName = getHashName(algorithm);
+  if (!hashName) {
+    throw new Error('Unsupported digest algorithm: ' + algorithm);
   }
-};
+  const hash = (...parts: string[]): string => createHash(hashName).update(parts.join(':'), 'utf8').digest('hex');
 
-OnvifHttpAuth.prototype._createAuthReqHeaderValue = function (this: OnvifHttpAuthState, state: DigestRequestState, o: DigestAuthHeader): string {
-  const algorithm = o.algorithm || 'MD5';
-  const realm = getRealm(o);
-  const nonce = o.nonce || '';
-  const qop = getSelectedQop(o.qop);
-  const cnonce = this._createCnonce(8);
-  let ha1 = this._createHash(algorithm, [state.user, realm, state.pass].join(':'));
-  if (isSessionAlgorithm(algorithm)) {
-    ha1 = this._createHash(algorithm, [ha1, nonce, cnonce].join(':'));
+  const qop = selectQop(challenge.params.qop);
+  const nc = nonceCount.toString(16).padStart(8, '0');
+  // The value of a quoted text does not include the backslashes that escape it.
+  let ha1 = hash(user, fromHeaderText(realm.replace(/\\(.)/g, '$1')), pass);
+  if (algorithm?.toUpperCase().endsWith('-SESS')) {
+    ha1 = hash(ha1, nonce, cnonce);
   }
-  const ha2 = this._createHash(algorithm, [state.method, state.path].join(':'));
-  state.nonceCount++;
-  const nc = ('0000000' + state.nonceCount.toString(16)).slice(-8);
-  const response = qop
-    ? this._createHash(algorithm, [ha1, nonce, nc, cnonce, qop, ha2].join(':'))
-    : this._createHash(algorithm, [ha1, nonce, ha2].join(':'));
+  const ha2 = qop === 'auth-int'
+    ? hash(request.method, request.uri, hash(request.body))
+    : hash(request.method, request.uri);
 
-  const hvalueList = [
-    'username="' + state.user + '"',
-    'realm="' + realm + '"',
-    'nonce="' + nonce + '"',
-    'uri="' + state.path + '"'
+  // Realm, nonce and opaque are echoed exactly as received, still escaped.
+  const fields = [
+    `username=${quote(toHeaderText(user))}`,
+    `realm="${realm}"`,
+    `nonce="${nonce}"`,
+    `uri="${request.uri}"`,
+    `response="${qop ? hash(ha1, nonce, nc, cnonce, qop, ha2) : hash(ha1, nonce, ha2)}"`,
+    // Sent even when the camera names no algorithm: some reject it otherwise.
+    `algorithm=${algorithm || 'MD5'}`
   ];
-  if (o.opaque) {
-    hvalueList.push('opaque="' + o.opaque + '"');
-  }
-  if (algorithm) {
-    hvalueList.push('algorithm=' + algorithm);
+  if (opaque !== undefined) {
+    fields.push(`opaque="${opaque}"`);
   }
   if (qop) {
-    hvalueList.push('qop=' + qop);
-    hvalueList.push('nc=' + nc);
-    hvalueList.push('cnonce="' + cnonce + '"');
+    fields.push(`qop=${qop}`, `nc=${nc}`, `cnonce="${cnonce}"`);
+  } else if (algorithm?.toUpperCase().endsWith('-SESS')) {
+    fields.push(`cnonce="${cnonce}"`);
   }
-  hvalueList.push(
-    'response="' + response + '"'
-  );
-
-  let hvalue = hvalueList.join(', ');
-  hvalue = 'Digest ' + hvalue;
-  return hvalue;
-};
-
-OnvifHttpAuth.prototype._createCnonce = function (digit: number): string {
-  return mCrypto.randomBytes(digit).toString('hex');
-};
-
-OnvifHttpAuth.prototype._createHash = function (algo: string | undefined, data: string): string {
-  const hash = mCrypto.createHash(getHashAlgorithmName(algo));
-  hash.update(data, 'utf8');
-  return hash.digest('hex');
-};
-
-OnvifHttpAuth.prototype._parseAuthHeader = function (h: string): DigestAuthHeader {
-  const o: DigestAuthHeader = {};
-  // Use a regex to tokenize key=value pairs, correctly handling quoted values
-  // that may contain commas (e.g. realm="Cameras, Office").
-  const re = /(\w[\w\s-]*)=(?:"([^"]*)"|([^,\s]*))/g;
-  let m;
-  while ((m = re.exec(h)) !== null) {
-    const k = m[1].trim();
-    const v = (m[2] !== undefined) ? m[2] : m[3];
-    if (k) {
-      o[k] = v;
-      if (k === 'realm') {
-        o.realm = v;
-        o['Digest realm'] = v;
-      } else if (k === 'Digest realm') {
-        o.realm = v;
-      }
-    }
-  }
-  if(!o['algorithm']) { // workaround for DBPOWER
-    o['algorithm'] = 'MD5';
-  }
-  return o;
-};
-
-module.exports = new OnvifHttpAuth();
+  return 'Digest ' + fields.join(', ');
+}

@@ -93,7 +93,7 @@ const OnvifServiceMedia = function (this: OnvifServiceMediaState, params: Servic
   }
 
   if('user' in params) {
-    if((err_msg = mOnvifSoap.isInvalidValue(params['user'], 'string', true))) {
+    if((err_msg = mOnvifSoap.isInvalidCredential(params['user']))) {
       throw new Error('The "user" property was invalid: ' + err_msg);
     } else {
       this.user = params['user'] || '';
@@ -101,7 +101,7 @@ const OnvifServiceMedia = function (this: OnvifServiceMediaState, params: Servic
   }
 
   if('pass' in params) {
-    if((err_msg = mOnvifSoap.isInvalidValue(params['pass'], 'string', true))) {
+    if((err_msg = mOnvifSoap.isInvalidCredential(params['pass']))) {
       throw new Error('The "pass" property was invalid: ' + err_msg);
     } else {
       this.pass = params['pass'] || '';
@@ -110,8 +110,8 @@ const OnvifServiceMedia = function (this: OnvifServiceMediaState, params: Servic
 
   this.oxaddr = new URL(this.xaddr);
   if(this.user) {
-    this.oxaddr.username = this.user;
-    this.oxaddr.password = this.pass;
+    this.oxaddr.username = encodeURIComponent(this.user);
+    this.oxaddr.password = encodeURIComponent(this.pass);
   }
 
   this.time_diff = params['time_diff'] || 0;
@@ -139,8 +139,8 @@ OnvifServiceMedia.prototype.setAuth = function (user, pass) {
   this.user = user || '';
   this.pass = pass || '';
   if(this.user) {
-    this.oxaddr.username = this.user;
-    this.oxaddr.password = this.pass;
+    this.oxaddr.username = encodeURIComponent(this.user);
+    this.oxaddr.password = encodeURIComponent(this.pass);
   } else {
     this.oxaddr.username = '';
     this.oxaddr.password = '';
@@ -1706,4 +1706,3 @@ OnvifServiceMedia.prototype.getSnapshotUri = function (params, callback) {
 };
 
 module.exports = OnvifServiceMedia;
-
