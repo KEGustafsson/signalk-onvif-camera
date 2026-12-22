@@ -72,7 +72,7 @@ describe('Validation utilities', () => {
     });
 
     test.each([
-      '192.168.1.100:8080', 'camera.local', 'camera', 'cam_1-a.local:8080', 'fe80::1', '[fe80::1]', '[fe80::1]:8080', 'fe80::1%eth0'
+      '192.168.1.100:8080', 'camera.local', 'camera.local.', 'camera', 'cam_1-a.local:8080', 'fe80::1', '[fe80::1]', '[fe80::1]:8080', 'fe80::1%eth0'
     ])('should accept %s', (address) => {
       expect(validateDeviceAddress(address)).toBe(address);
     });

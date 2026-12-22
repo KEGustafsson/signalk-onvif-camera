@@ -179,7 +179,8 @@ describe('HTTP API', () => {
       await waitFor(() => size > 0);
 
       await camera.stop();
-      const now = jest.spyOn(Date, 'now').mockImplementation(() => performance.timeOrigin + performance.now() + 3600000);
+      const original = performance.now.bind(performance);
+      const time = jest.spyOn(performance, 'now').mockImplementation(() => original() + 3600000);
       harness.discover([]);
       await search();
       await search();
@@ -190,7 +191,31 @@ describe('HTTP API', () => {
       await search();
       const before = size;
       await waitFor(() => size > before);
-      now.mockRestore();
+      time.mockRestore();
+    });
+
+    test('ends when another camera has got the address', async () => {
+      await setUp({}, { cameras: [] });
+      const search = async (): Promise<void> => {
+        await (await harness.connectClient()).request('startDiscovery');
+      };
+      harness.discover([{ urn: 'bow', xaddrs: [camera.xaddr] }]);
+      await search();
+      const viewer = await openStream();
+      viewer.resume();
+      const ended = new Promise((resolve) => viewer.on('end', resolve));
+      const original = performance.now.bind(performance);
+      const time = jest.spyOn(performance, 'now').mockImplementation(() => original() + 3600000);
+      await camera.stop();
+      harness.discover([]);
+      await search();
+      await search();
+      await search();
+      await camera.start(camera.port);
+      harness.discover([{ urn: 'stern', xaddrs: [camera.xaddr] }]);
+      await search();
+      await ended;
+      time.mockRestore();
     });
 
     test('polls the camera at the same rate for any number of viewers', async () => {

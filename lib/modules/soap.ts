@@ -16,9 +16,13 @@ const { httpRequest, UnauthorizedError } = require('./http-client') as typeof im
 // from exhausting the server's memory.
 const MAX_RESPONSE_SIZE = 4 * 1024 * 1024;
 
+// Unlike a relative move or a new preset, for example, these have the same effect
+// when a camera carries them out twice.
+const REPEATABLE_METHODS = /^(?:Get\w+|ContinuousMove|AbsoluteMove|Stop|GotoPreset|GotoHomePosition)$/;
+
 interface OnvifSoapState extends OnvifSoapLike {
   HTTP_TIMEOUT: number;
-  _request(oxaddr: URL, soap: string): Promise<string>;
+  _request(oxaddr: URL, soap: string, isRepeatable: boolean): Promise<string>;
   _parseResponseResult(methodName: string, response: UnknownRecord): UnknownRecord | null;
   _getFaultCode(response: UnknownRecord): string;
   _getFaultReason(response: UnknownRecord): string;
@@ -92,7 +96,7 @@ OnvifSoap.prototype.parse = function (this: OnvifSoapState, soap: string) {
 OnvifSoap.prototype.requestCommand = function (this: OnvifSoapState, oxaddr: URL, method_name: string, soap: string) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
     let xml = '';
-    this._request(oxaddr, soap).then((res: string) => {
+    this._request(oxaddr, soap, REPEATABLE_METHODS.test(method_name)).then((res: string) => {
       xml = res;
       return this.parse(xml);
     }).then((result: UnknownRecord) => {
@@ -133,7 +137,7 @@ OnvifSoap.prototype._parseResponseResult = function (method_name: string, res: U
 // Most cameras authenticate the UsernameToken in the SOAP header, but newer ones
 // may demand HTTP Digest authentication instead. httpRequest() supports those by
 // answering the challenge they respond with.
-OnvifSoap.prototype._request = async function (this: OnvifSoapState, oxaddr: URL, soap: string) {
+OnvifSoap.prototype._request = async function (this: OnvifSoapState, oxaddr: URL, soap: string, isRepeatable: boolean) {
   let response;
   try {
     response = await httpRequest({
@@ -141,6 +145,7 @@ OnvifSoap.prototype._request = async function (this: OnvifSoapState, oxaddr: URL
       method: 'POST',
       headers: { 'Content-Type': 'application/soap+xml; charset=utf-8;' },
       body: soap,
+      isRepeatable,
       user: decodeURIComponent(oxaddr.username),
       pass: decodeURIComponent(oxaddr.password),
       timeout: this.HTTP_TIMEOUT,

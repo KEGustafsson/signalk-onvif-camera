@@ -141,6 +141,20 @@ describe('httpRequest', () => {
       expect(nonce).toBe(4);
     });
 
+    test('answers a challenge even when the rest of the response is lost', async () => {
+      const server = await serve((request, response) => {
+        if (request.headers.authorization) {
+          response.end('image');
+          return;
+        }
+        response.writeHead(401, { 'WWW-Authenticate': 'Digest realm="r", qop="auth", nonce="n"', 'Content-Length': 100 });
+        response.write('partial');
+        setTimeout(() => response.destroy(), 10);
+      });
+      await expect(get(server.url)).resolves.toMatchObject({ statusCode: 200 });
+      await expect(get(server.url, { user: '' })).resolves.toMatchObject({ statusCode: 401 });
+    });
+
     test('returns the 401 for a challenge it cannot answer instead of crashing', async () => {
       const server = await serve((_request, response) => {
         response.writeHead(401, { 'WWW-Authenticate': 'Digest realm="r", nonce="n", algorithm=FOO-1' });
@@ -198,31 +212,53 @@ describe('httpRequest', () => {
       expect(isOutcomeUnknown(new Error('400 Bad Request'))).toBe(false);
     });
 
-    test('repeats a request when an idle connection was closed by the camera', async () => {
-      // Accepts one request per connection, then resets it on the next one.
+    describe('that close an idle connection just as it is reused', () => {
       const connections: Socket[] = [];
-      const server = createServer((socket) => {
-        connections.push(socket);
-        let requests = 0;
-        socket.on('error', () => undefined);
-        socket.on('data', () => {
-          if (++requests > 1) {
-            socket.resetAndDestroy();
-          } else {
-            socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok');
-          }
+
+      /** Answers one request per connection, then resets it on the next one. */
+      async function start(maxConnections = Infinity): Promise<string> {
+        connections.length = 0;
+        const server = createServer((socket) => {
+          connections.push(socket);
+          let requests = 0;
+          socket.on('error', () => undefined);
+          socket.on('data', () => {
+            if (++requests > 1 || connections.length > maxConnections) {
+              socket.resetAndDestroy();
+            } else {
+              socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok');
+            }
+          });
         });
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        cleanups.push(() => new Promise((resolve) => {
+          connections.forEach((socket) => socket.destroy());
+          server.close(() => resolve());
+        }));
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+        await get(url);
+        await new Promise((resolve) => setImmediate(resolve));
+        return url;
+      }
+
+      test('get a request again if repeating it makes no difference', async () => {
+        await expect(get(await start())).resolves.toMatchObject({ statusCode: 200 });
+        expect(connections).toHaveLength(2);
+        await expect(get(await start(), { method: 'POST', body: 'x', isRepeatable: true })).resolves.toMatchObject({ statusCode: 200 });
+        expect(connections).toHaveLength(2);
       });
-      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-      cleanups.push(() => new Promise((resolve) => {
-        connections.forEach((socket) => socket.destroy());
-        server.close(() => resolve());
-      }));
-      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-      await expect(get(url)).resolves.toMatchObject({ statusCode: 200 });
-      await new Promise((resolve) => setImmediate(resolve));
-      await expect(get(url)).resolves.toMatchObject({ statusCode: 200 });
-      expect(connections).toHaveLength(2);
+
+      test('do not get any other request again, as they may have carried it out', async () => {
+        const error: unknown = await get(await start(), { method: 'POST', body: 'x' }).catch((cause: unknown) => cause);
+        expect(isOutcomeUnknown(error)).toBe(true);
+        expect(connections).toHaveLength(1);
+      });
+
+      test('may have carried out a request that they do not answer the second time either', async () => {
+        const error: unknown = await get(await start(1), { method: 'POST', body: 'x', isRepeatable: true }).catch((cause: unknown) => cause);
+        expect(isOutcomeUnknown(error)).toBe(true);
+        expect(connections).toHaveLength(2);
+      });
     });
   });
 });

@@ -102,10 +102,10 @@ describe('getProbeAddresses', () => {
     wlan0: [{ family: 4, address: '192.168.1.5', internal: false }]
   };
 
-  test('returns every external IPv4 address, or only the configured one', () => {
+  test('returns every external IPv4 address, or only the configured one if it exists', () => {
     expect(onvif.getProbeAddresses(undefined, interfaces)).toEqual(['10.0.0.5', '192.168.1.5']);
     expect(onvif.getProbeAddresses('192.168.1.5', interfaces)).toEqual(['192.168.1.5']);
-    expect(onvif.getProbeAddresses('172.16.0.1', interfaces)).toEqual(['10.0.0.5', '192.168.1.5']);
+    expect(onvif.getProbeAddresses('172.16.0.1', interfaces)).toEqual([]);
   });
 });
 

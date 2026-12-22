@@ -14,6 +14,7 @@ import type { AuthChallenge } from './http-auth';
 const mHttp = require('http') as typeof import('http');
 const mHttps = require('https') as typeof import('https');
 const { createAuthorization, parseChallenges, selectChallenge } = require('./http-auth') as typeof import('./http-auth');
+const { getServerTime } = require('../server-clock') as typeof import('../server-clock');
 
 export interface HttpRequest {
   url: URL;
@@ -30,6 +31,12 @@ export interface HttpRequest {
   maxSize: number;
   /** Whether to reveal the password to a camera that offers nothing better. */
   allowBasicAuth?: boolean;
+  /**
+   * Whether it makes no difference if the camera carries out the request twice.
+   * Then it is repeated when the camera closes the connection without an answer.
+   * By default, only GET requests are.
+   */
+  isRepeatable?: boolean;
 }
 
 export interface HttpResponse {
@@ -64,7 +71,7 @@ interface AuthSession {
   isReusable: boolean;
 }
 
-/** An error after which it is safe to send the same request again. */
+/** The camera has closed an idle connection, possibly just before it was reused. */
 class StaleConnectionError extends RequestError {}
 
 const MAX_AUTH_SESSIONS = 256;
@@ -111,9 +118,14 @@ function sendOnce(request: HttpRequest, authorization: string | undefined, remai
       clearTimeout(deadlineTimer);
       resolve(response);
     };
-    const fail = (message: string): void => {
+    let challenge: HttpResponse | null = null;
+    const fail = (message: string, ErrorType = RequestError): void => {
       clearTimeout(deadlineTimer);
-      reject(new RequestError(message, wasSent));
+      if (challenge) {
+        resolve(challenge);
+      } else {
+        reject(new ErrorType(message, wasSent));
+      }
       req?.destroy();
     };
     const deadlineTimer = setTimeout(() => fail('The camera took too long to respond'), remaining);
@@ -122,6 +134,16 @@ function sendOnce(request: HttpRequest, authorization: string | undefined, remai
       req = (isTls ? mHttps : mHttp).request(options, (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
+        const createResponse = (): HttpResponse => ({
+          statusCode: res.statusCode ?? 0,
+          statusMessage: res.statusMessage ?? '',
+          headers: res.headers,
+          body: Buffer.concat(chunks)
+        });
+        if (res.statusCode === 401) {
+          // The headers are all it takes to authenticate, even if the rest is lost.
+          challenge = createResponse();
+        }
         res.on('data', (chunk: Buffer) => {
           size += chunk.length;
           if (size > request.maxSize) {
@@ -132,24 +154,14 @@ function sendOnce(request: HttpRequest, authorization: string | undefined, remai
         });
         res.on('error', (error) => fail(error.message));
         res.on('close', () => fail('The response was aborted'));
-        res.on('end', () => succeed({
-          statusCode: res.statusCode ?? 0,
-          statusMessage: res.statusMessage ?? '',
-          headers: res.headers,
-          body: Buffer.concat(chunks)
-        }));
+        res.on('end', () => succeed(createResponse()));
       });
       req.on('finish', () => {
         wasSent = true;
       });
       req.on('timeout', () => fail('The camera did not respond in time'));
       req.on('error', (error: NodeJS.ErrnoException) => {
-        // A camera may close an idle keep-alive connection just as it is being
-        // reused, in which case it never saw the request.
-        if (req?.reusedSocket && error.code === 'ECONNRESET') {
-          reject(new StaleConnectionError(error.message, false));
-        }
-        fail(error.message);
+        fail(error.message, req?.reusedSocket && error.code === 'ECONNRESET' ? StaleConnectionError : RequestError);
       });
       // As a string, the body would be sent together with the headers, and Node.js
       // would then encode the headers like the body.
@@ -162,14 +174,19 @@ function sendOnce(request: HttpRequest, authorization: string | undefined, remai
 }
 
 async function send(request: HttpRequest, authorization: string | undefined, startedAt: number): Promise<HttpResponse> {
-  const remaining = (): number => Math.max(1, request.deadline - (Date.now() - startedAt));
+  const remaining = (): number => Math.max(1, request.deadline - (getServerTime() - startedAt));
+  const isRepeatable = request.isRepeatable ?? (request.method ?? 'GET') === 'GET';
   try {
     return await sendOnce(request, authorization, remaining());
   } catch (error) {
-    if (error instanceof StaleConnectionError) {
-      return sendOnce(request, authorization, remaining());
+    // Most likely the camera never saw the request, but there is no way to tell.
+    if (!(error instanceof StaleConnectionError) || (error.wasSent && !isRepeatable)) {
+      throw error;
     }
-    throw error;
+    const { wasSent } = error;
+    return sendOnce(request, authorization, remaining()).catch((cause: RequestError) => {
+      throw new RequestError(cause.message, wasSent || cause.wasSent);
+    });
   }
 }
 
@@ -199,7 +216,7 @@ export function isUnauthorized(error: unknown): boolean {
 
 /** Sends a request, authenticating with the given credentials when asked to. */
 export async function httpRequest(request: HttpRequest): Promise<HttpResponse> {
-  const startedAt = Date.now();
+  const startedAt = getServerTime();
   const { user, pass = '', url } = request;
   if (!user) {
     return send(request, undefined, startedAt);
@@ -209,7 +226,7 @@ export async function httpRequest(request: HttpRequest): Promise<HttpResponse> {
   const sessionKey = `${url.origin} ${isBasicAllowed}`;
   const authorize = (session: AuthSession): string => {
     session.nonceCount += 1;
-    session.usedAt = Date.now();
+    session.usedAt = getServerTime();
     return createAuthorization(session.challenge, {
       method: request.method ?? 'GET',
       uri: url.pathname + url.search,

@@ -15,24 +15,25 @@
  */
 
 const { isOutcomeUnknown } = require('./modules/http-client') as typeof import('./modules/http-client');
+const { getServerTime } = require('./server-clock') as typeof import('./server-clock');
 
 export interface PtzOperatorsOptions<TCamera, TClient> {
   isConnected(client: TClient): boolean;
-  /** @param until when the movement ends by itself */
+  /** @param until when the movement ends by itself, in the time of getServerTime() */
   stop(camera: TCamera, until: number): void;
 }
 
 export interface PtzCommand<TClient> {
-  /** The client to hold responsible, or null when the camera needs no watching. */
-  operator: TClient | null;
-  /** Milliseconds until the movement ends by itself. */
+  /** Who sends the command, or null when nobody can tell whether the sender is still there. */
+  client: TClient | null;
+  /** For a move: milliseconds until it ends by itself. The client is responsible for it. */
   duration?: number;
 }
 
 export class PtzOperators<TCamera, TClient> {
   private readonly movements = new Map<TCamera, { client: TClient; until: number }>();
-  /** Who has sent the commands that are on their way to each camera. */
-  private readonly pending = new Map<TCamera, Array<TClient | null>>();
+  /** The commands that are on their way to each camera, in order. */
+  private readonly pending = new Map<TCamera, Array<PtzCommand<TClient>>>();
 
   constructor(private readonly options: PtzOperatorsOptions<TCamera, TClient>) {}
 
@@ -40,29 +41,28 @@ export class PtzOperators<TCamera, TClient> {
    * Sends a command and keeps track of who is responsible afterwards. Expects that
    * the commands for a camera are carried out in the order in which they are run.
    */
-  public async run(camera: TCamera, { operator, duration = 0 }: PtzCommand<TClient>, send: () => Promise<void>): Promise<void> {
-    const accept = (): void => {
-      if (operator === null) {
-        this.movements.delete(camera);
-      } else {
-        this.movements.set(camera, { client: operator, until: Date.now() + duration });
-      }
-    };
+  public async run(camera: TCamera, command: PtzCommand<TClient>, send: () => Promise<void>): Promise<void> {
+    const { client, duration } = command;
     const pending = this.pending.get(camera) ?? [];
     this.pending.set(camera, pending);
-    pending.push(operator);
+    pending.push(command);
     try {
       await send();
-      accept();
+      if (client === null || duration === undefined) {
+        this.movements.delete(camera);
+      } else {
+        this.movements.set(camera, { client, until: getServerTime() + duration });
+      }
     } catch (error) {
-      // The camera may be moving now. But it may as well have missed the command to
-      // stop, so nobody is relieved of responsibility for that.
-      if (operator !== null && isOutcomeUnknown(error)) {
-        accept();
+      // The camera may be moving now, or still be doing what it did before. By the
+      // same token, it may have missed a command to stop, which changes nothing.
+      if (client !== null && duration !== undefined && isOutcomeUnknown(error)) {
+        const until = Math.max(this.movements.get(camera)?.until ?? 0, getServerTime() + duration);
+        this.movements.set(camera, { client, until });
       }
       throw error;
     } finally {
-      pending.splice(pending.indexOf(operator), 1);
+      pending.splice(pending.indexOf(command), 1);
       if (pending.length === 0) {
         this.pending.delete(camera);
         this.stopIfAbandoned(camera);
@@ -71,11 +71,19 @@ export class PtzOperators<TCamera, TClient> {
   }
 
   /**
-   * Whether a camera is moving because of a client. This includes a command that
-   * the camera has not answered yet, as a button may be released sooner.
+   * Whether a stop sent now would end what a client has started, rather than what
+   * someone else has. Commands that are on their way will have been carried out by
+   * then, so the last one of them counts.
    */
   public isOperator(camera: TCamera, client: TClient): boolean {
-    return this.movements.get(camera)?.client === client || this.pending.get(camera)?.includes(client) === true;
+    const last = this.pending.get(camera)?.slice(-1)[0] ?? this.movements.get(camera);
+    return last?.client === client;
+  }
+
+  /** Whether a client is moving any camera, or about to. */
+  public isMoving(client: TClient): boolean {
+    return Array.from(this.pending.values()).some((commands) => commands.some((command) => command.client === client))
+      || Array.from(this.movements.values()).some((movement) => movement.client === client && getServerTime() < movement.until);
   }
 
   /** Stops the cameras that a client which is no longer connected has left moving. */
@@ -102,7 +110,7 @@ export class PtzOperators<TCamera, TClient> {
   private stop(camera: TCamera): void {
     const until = this.movements.get(camera)?.until ?? 0;
     this.movements.delete(camera);
-    if (Date.now() < until) {
+    if (getServerTime() < until) {
       this.options.stop(camera, until);
     }
   }

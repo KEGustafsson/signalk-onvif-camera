@@ -48,8 +48,8 @@ function toText(value: unknown): string {
  * can be compared to the address a camera is discovered under.
  */
 export function normalizeAddressKey(address: string): string {
-  // Keep only the host[:port] authority.
-  const authority = address.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split(/[/?#]/)[0];
+  // Keep only the host[:port] part, without the credentials a URL may contain.
+  const authority = address.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split(/[/?#]/)[0].replace(/^.*@/, '');
   if (authority.startsWith('[')) {
     const end = authority.indexOf(']');
     return end === -1 ? authority : authority.slice(1, end);
@@ -62,7 +62,7 @@ export function normalizeAddressKey(address: string): string {
 
 /** The port that an address spells out, or null. */
 export function getNamedPort(address: string): number | null {
-  const port = address.trim().match(/^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:\[[^\]]*\]|[^:/?#]*):(\d{1,5})(?:[/?#]|$)/i)?.[1];
+  const port = address.trim().match(/^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/?#]*@)?(?:\[[^\]]*\]|[^:/?#]*):(\d{1,5})(?:[/?#]|$)/i)?.[1];
   return port === undefined ? null : Number(port);
 }
 
@@ -113,7 +113,8 @@ export function toPathSegment(value: string): string {
   return value.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase();
 }
 
-function createNickname(preferred: string, host: string, taken: Set<string>): string {
+/** Creates a Signal K path segment that is not taken yet. */
+export function createNickname(preferred: string, host: string, taken: Set<string>): string {
   let base = toPathSegment(preferred);
   if (!/[a-z0-9]/.test(base) || RESERVED_NICKNAMES.has(base)) {
     base = 'camera_' + toPathSegment(RESERVED_NICKNAMES.has(base) ? base : host);
@@ -199,13 +200,13 @@ export function isConfiguredEndpoint(config: CameraConfig, xaddr: string): boole
 
 /**
  * Finds the Camera List entry for a camera found at a URL. The host is enough
- * when it is unique. When several entries share a host, for example cameras
- * behind port forwarding, the port must match too, so that no camera is ever
- * sent another camera's credentials.
+ * when the entry names no port and is the only one with this host. Otherwise, for
+ * example with cameras behind port forwarding, the port must match too, so that no
+ * device is ever sent the credentials of another one.
  */
 export function findCameraConfig(configs: CameraConfig[], xaddr: string): CameraConfig | undefined {
   const candidates = configs.filter((config) => isConfiguredHost(config, new URL(xaddr)));
-  if (candidates.length <= 1) {
+  if (candidates.length === 1 && !candidates[0].isExact) {
     return candidates[0];
   }
   const matches = candidates.filter((config) => isConfiguredEndpoint(config, xaddr));

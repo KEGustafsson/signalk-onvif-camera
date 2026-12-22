@@ -49,6 +49,18 @@ describe('FrameBroker', () => {
     expect(onFrame).toHaveBeenCalledTimes(1);
   });
 
+  test('does not keep an image longer when the clock is set back', async () => {
+    const { camera, pending } = createCamera();
+    const broker = new FrameBroker({ maxAge: 100 });
+    const first = broker.getFrame(camera);
+    jest.setSystemTime(Date.now() - 3600000);
+    pending[0].finish(null, frame);
+    await first;
+    jest.advanceTimersByTime(100);
+    void broker.getFrame(camera);
+    expect(pending).toHaveLength(2);
+  });
+
   test('does not reuse an image that took longer than its lifetime', async () => {
     const { camera, pending } = createCamera();
     const broker = new FrameBroker({ maxAge: 100 });

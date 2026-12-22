@@ -15,6 +15,7 @@ import type { UnknownRecord } from './types';
 const WebSocketModule = require('ws') as typeof import('ws');
 const { getProfileSelection, getSnapshot } = require('./camera-service') as typeof import('./camera-service');
 const { LivenessWatch } = require('./liveness-watch') as typeof import('./liveness-watch');
+const { PtzError } = require('./ptz-channel') as typeof import('./ptz-channel');
 const { validateDeviceAddress, validatePTZCommand } = require('./utils/validation') as {
   validateDeviceAddress(address: unknown): string;
   validatePTZCommand(params: UnknownRecord): UnknownRecord;
@@ -50,8 +51,6 @@ export const CAMERA_BASE_PATH = 'sensors.camera';
 export const PTZ_BASE_PATH = `${CAMERA_BASE_PATH}.ptz`;
 
 const DEFAULT_PTZ_TIMEOUT_SECONDS = 1;
-// How long it may take until a camera starts to move, including connecting to it.
-const COMMAND_DELAY_MS = 20000;
 // Clients that do not read what they request must not fill the server's memory.
 const MAX_UNREAD_BYTES_FOR_IMAGE = 256 * 1024;
 const MAX_UNREAD_BYTES = 32 * 1024 * 1024;
@@ -254,23 +253,31 @@ export class WsApi {
     };
   }
 
-  private ptzMove({ camera, params, conn }: CommandContext): Promise<true> {
+  private ptzMove({ camera, params, conn }: CommandContext): Promise<boolean> {
     const command = validatePTZCommand(params);
     const timeout = typeof command.timeout === 'number' ? command.timeout : DEFAULT_PTZ_TIMEOUT_SECONDS;
-    this.liveness.watch(conn, Date.now() + timeout * 1000 + COMMAND_DELAY_MS);
-    return this.runPtzCommand(camera, { operator: conn, duration: timeout * 1000 }, () => camera.ptz.move(command));
+    this.liveness.watch(conn, () => this.options.ptzOperators.isMoving(conn));
+    return this.runPtzCommand(camera, { client: conn, duration: timeout * 1000 }, () => camera.ptz.move(command));
   }
 
-  private ptzStop({ camera }: CommandContext): Promise<true> {
-    return this.runPtzCommand(camera, { operator: null }, () => camera.ptz.stop());
+  private ptzStop({ camera, conn }: CommandContext): Promise<boolean> {
+    return this.runPtzCommand(camera, { client: conn }, () => camera.ptz.stop());
   }
 
-  private ptzHome({ camera }: CommandContext): Promise<true> {
-    return this.runPtzCommand(camera, { operator: null }, () => camera.ptz.home());
+  private ptzHome({ camera, conn }: CommandContext): Promise<boolean> {
+    return this.runPtzCommand(camera, { client: conn }, () => camera.ptz.home());
   }
 
-  private async runPtzCommand(camera: Camera, command: PtzCommand<WsSocket>, send: () => Promise<void>): Promise<true> {
-    await this.options.ptzOperators.run(camera, command, send);
-    return true;
+  /** Returns false when the command was not carried out because a later one has replaced it. */
+  private async runPtzCommand(camera: Camera, command: PtzCommand<WsSocket>, send: () => Promise<void>): Promise<boolean> {
+    try {
+      await this.options.ptzOperators.run(camera, command, send);
+      return true;
+    } catch (error) {
+      if (error instanceof PtzError && error.reason === 'replaced') {
+        return false;
+      }
+      throw error;
+    }
   }
 }

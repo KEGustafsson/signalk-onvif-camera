@@ -140,6 +140,10 @@ export class HttpApi {
         if (!current) {
           throw new ClientError('Device not found', 404);
         }
+        if (!service.registry.isSame(camera, current)) {
+          // Another camera has the address now, which the viewer has not asked for.
+          return null;
+        }
         return getSnapshot(service, current, profile);
       },
       onEnd: () => {

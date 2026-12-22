@@ -65,8 +65,9 @@ describe('plugin lifecycle', () => {
   });
 
   test('reports a camera that is gone, and connects to it again when it is back', async () => {
-    let now = Date.now();
-    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    let skipped = 0;
+    const original = performance.now.bind(performance);
+    const time = jest.spyOn(performance, 'now').mockImplementation(() => original() + skipped);
     try {
       harness.start({ enableSignalKIntegration: true, cameras: [{ address: `${ADDRESS}:${camera.port}`, nickname: 'Bow' }] });
       expect((await harness.get('/snapshot', { address: ADDRESS })).status).toBe(200);
@@ -74,17 +75,17 @@ describe('plugin lifecycle', () => {
       // Until then, the last image is still current.
       await new Promise((resolve) => setTimeout(resolve, 120));
       await harness.get('/snapshot', { address: ADDRESS });
-      now += 20000;
+      skipped += 20000;
       await harness.get('/snapshot', { address: ADDRESS });
       await waitFor(() => harness.published['sensors.camera.bow']?.connected === false);
       expect(lastStatus()).toBe('1 camera available, 0 connected');
 
       await camera.start(camera.port);
-      now += 20000;
+      skipped += 20000;
       expect((await harness.get('/snapshot', { address: ADDRESS })).status).toBe(200);
       expect(harness.published['sensors.camera.bow']).toMatchObject({ connected: true });
     } finally {
-      jest.mocked(Date.now).mockRestore();
+      time.mockRestore();
     }
   });
 

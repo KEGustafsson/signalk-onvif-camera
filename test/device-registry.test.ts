@@ -76,7 +76,7 @@ describe('DeviceRegistry', () => {
   beforeEach(() => {
     StubDevice.created = [];
     now = 1e12;
-    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    jest.spyOn(performance, 'now').mockImplementation(() => now);
   });
 
   afterEach(() => {
@@ -154,6 +154,43 @@ describe('DeviceRegistry', () => {
       registry.update([found('http://10.0.0.1/onvif', 'a'), found('http://10.0.0.1:81/onvif', 'b')]);
       void registry.connect(get(registry, '10.0.0.1:81'));
       expect(StubDevice.last.auth).toEqual(['nvr', 'x']);
+    });
+
+    test('do not use the credentials of an entry for anything at another port than it names', () => {
+      const registry = create([{ address: '10.0.0.1:8080', userName: 'bow', password: 'secret' }]);
+      registry.update([found('http://10.0.0.1:8080/onvif', 'a'), found('http://10.0.0.1:81/onvif', 'b')]);
+      void registry.connect(get(registry, '10.0.0.1:81'));
+      expect(StubDevice.last.auth).toEqual(['default', 'pw']);
+      void registry.connect(get(registry, '10.0.0.1:8080'));
+      expect(StubDevice.last.auth).toEqual(['bow', 'secret']);
+    });
+
+    test('are not affected by an entry that repeats another one', () => {
+      const registry = create([{ address: '10.0.0.1', userName: 'nvr', password: 'x' }, { address: 'http://10.0.0.1/', userName: 'y' }]);
+      expect(addresses(registry)).toEqual(['10.0.0.1']);
+      registry.update([found('http://10.0.0.1/onvif', 'a'), found('http://10.0.0.1:81/onvif', 'b')]);
+      void registry.connect(get(registry, '10.0.0.1:81'));
+      expect(StubDevice.last.auth).toEqual(['nvr', 'x']);
+    });
+
+    test('have distinct nicknames', () => {
+      const registry = create([{ address: '10.0.0.9', nickname: 'cam_a_local' }]);
+      registry.update([found('http://cam-a.local/onvif'), found('http://cam.a-local/onvif'), found('http://ptz/onvif')]);
+      expect(registry.list().map(({ nickname }) => nickname)).toEqual(['cam_a_local', 'cam_a_local_2', 'cam_a_local_3', 'camera_ptz']);
+    });
+
+    test('get another address when the port in it has changed', () => {
+      const registry = create();
+      const first = found('http://10.0.0.1:8001/onvif', 'a');
+      registry.update([first, found('http://10.0.0.1:8002/onvif', 'b')]);
+      const moved = get(registry, '10.0.0.1:8002');
+      for (let i = 0; i < 3; i++) {
+        registry.update([first, found('http://10.0.0.1:8003/onvif', 'b')]);
+      }
+      expect(addresses(registry)).toEqual(['10.0.0.1', '10.0.0.1:8003']);
+      expect(registry.find('10.0.0.1:8002')).toBeUndefined();
+      expect(registry.isSame(moved, get(registry, '10.0.0.1:8003'))).toBe(true);
+      expect(registry.isSame(moved, get(registry, '10.0.0.1'))).toBe(false);
     });
 
     test('survive lost replies, and are forgotten only when really gone', () => {
@@ -298,6 +335,28 @@ describe('DeviceRegistry', () => {
       expect(StubDevice.last.auth).toEqual(['default', 'pw']);
     });
 
+    test('follow what was entered last, in whatever order the camera answers', async () => {
+      const onConnected = jest.fn();
+      const registry = create([{ address: '10.0.0.1' }], { onConnected });
+      const camera = get(registry, '10.0.0.1');
+      const viewing = registry.connect(camera);
+      const viewer = StubDevice.last;
+      const first = registry.connect(camera, { user: 'first', pass: '' });
+      const firstDevice = StubDevice.last;
+      const second = registry.connect(camera, { user: 'second', pass: '' });
+      const secondDevice = StubDevice.last;
+
+      secondDevice.finishInit(null);
+      await second;
+      firstDevice.finishInit(null);
+      viewer.finishInit(null);
+      await Promise.all([first, viewing]);
+      expect(camera.device).toBe(secondDevice);
+      expect(onConnected).toHaveBeenCalledTimes(1);
+      void registry.connect(camera);
+      expect(StubDevice.last.auth).toEqual(['second', '']);
+    });
+
     test('are tried ever less often with a password that the camera rejects', async () => {
       const registry = create([{ address: '10.0.0.1' }]);
       const camera = get(registry, '10.0.0.1');
@@ -374,6 +433,18 @@ describe('DeviceRegistry', () => {
         await answer(count, noResponse);
         expect(camera.isConnected).toBe(false);
         expect(onConnectionLost.mock.calls).toEqual([[camera]]);
+      });
+
+      test('are not lost when a client has replaced them in the meantime', async () => {
+        registry.markFailed(camera, new UnauthorizedError('Sender not authorized'));
+        const renewal = StubDevice.last;
+        const attempt = registry.connect(camera, { user: 'new', pass: '' });
+        StubDevice.last.finishInit(null);
+        await attempt;
+        renewal.finishInit(new UnauthorizedError('Sender not authorized'));
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(camera.isConnected).toBe(true);
+        expect(onConnectionLost).not.toHaveBeenCalled();
       });
 
       test('are left alone when the camera responds in between', () => {

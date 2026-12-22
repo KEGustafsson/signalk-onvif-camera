@@ -22,6 +22,8 @@ describe('normalizeAddressKey', () => {
     ['[fe80::1]:8000', 'fe80::1'],
     ['fe80::1', 'fe80::1'],
     ['http://[fe80::1]/onvif/device_service', 'fe80::1'],
+    ['http://admin:secret@camera.local/', 'camera.local'],
+    ['rtsp://admin:p@ss@10.0.0.5:554/live', '10.0.0.5'],
     ['', ''],
     ['   ', '']
   ])('reduces %p to %p', (address, expected) => {
@@ -38,9 +40,11 @@ describe('parseCameraAddress', () => {
     ['rtsp://10.0.0.5:554/live', 'http://10.0.0.5/onvif/device_service', null],
     ['fe80::1', 'http://[fe80::1]/onvif/device_service', null],
     ['[fe80::1]:8080', 'http://[fe80::1]:8080/onvif/device_service', 8080],
-    ['http://admin:secret@10.0.0.5/', 'http://10.0.0.5/onvif/device_service', null]
+    ['http://admin:secret@10.0.0.5/', 'http://10.0.0.5/onvif/device_service', null],
+    ['http://admin:secret@10.0.0.5:81/', 'http://10.0.0.5:81/onvif/device_service', 81]
   ])('understands %p', (address, xaddr, port) => {
-    expect(parseCameraAddress(address)).toMatchObject({ xaddr, port, isExact: port !== null });
+    const { hostname } = new URL(xaddr);
+    expect(parseCameraAddress(address)).toMatchObject({ host: hostname.replace(/[[\]]/g, ''), xaddr, port, isExact: port !== null });
   });
 
   test.each([
@@ -50,7 +54,8 @@ describe('parseCameraAddress', () => {
     ['[fe80::1]:81', 81],
     ['fe80::1', null],
     ['10.0.0.5', null],
-    ['http://10.0.0.5/x:81', null]
+    ['http://10.0.0.5/x:81', null],
+    ['http://admin:81@10.0.0.5', null]
   ])('finds the port that %p names, even if it is the usual one', (address, port) => {
     expect(getNamedPort(address)).toBe(port);
     expect(parseCameraAddress(address)?.isExact).toBe(port !== null);
@@ -93,10 +98,16 @@ describe('parseCameraList', () => {
 
 describe('findCameraConfig', () => {
   test('matches by host alone when that is unambiguous', () => {
-    const configs = parse({ address: '10.0.0.1:8000', name: 'a' }, { address: 'http://10.0.0.2/onvif', name: 'b' });
-    expect(findCameraConfig(configs, 'http://10.0.0.1/onvif/device_service')?.name).toBe('a');
+    const configs = parse({ address: '10.0.0.1', name: 'a' }, { address: 'http://10.0.0.2/onvif', name: 'b' });
+    expect(findCameraConfig(configs, 'http://10.0.0.1:8000/onvif/device_service')?.name).toBe('a');
     expect(findCameraConfig(configs, 'http://10.0.0.2:81/onvif/device_service')?.name).toBe('b');
     expect(findCameraConfig(configs, 'http://10.0.0.3/onvif/device_service')).toBeUndefined();
+  });
+
+  test('requires the port to match when the entry names one', () => {
+    const configs = parse({ address: '10.0.0.1:8000', name: 'a' });
+    expect(findCameraConfig(configs, 'http://10.0.0.1:8000/onvif/device_service')?.name).toBe('a');
+    expect(findCameraConfig(configs, 'http://10.0.0.1/onvif/device_service')).toBeUndefined();
   });
 
   test('requires the port to match when entries share a host', () => {

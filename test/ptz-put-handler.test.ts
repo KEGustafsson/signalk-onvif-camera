@@ -95,8 +95,10 @@ describe('PTZ PUT API', () => {
     camera.latency.ContinuousMove = 50;
     const moves = Array.from({ length: 20 }, (_value, index) => harness.put('move', { address: ADDRESS, speed: { x: index / 20 } }));
     await expect(harness.put('stop', ADDRESS)).resolves.toEqual(OK);
-    expect(camera.actions.filter((action) => action === 'ContinuousMove').length).toBeLessThanOrEqual(1);
-    await expect(Promise.all(moves)).resolves.toEqual(Array(20).fill(OK));
+    const carriedOut = camera.actions.filter((action) => action === 'ContinuousMove').length;
+    expect(carriedOut).toBeLessThanOrEqual(1);
+    const statuses = (await Promise.all(moves)).map(({ statusCode }) => statusCode);
+    expect(statuses).toEqual([...Array(carriedOut).fill(200), ...Array(20 - carriedOut).fill(409)]);
     expect(camera.actions.pop()).toBe('Stop');
   });
 

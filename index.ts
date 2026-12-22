@@ -36,6 +36,7 @@ import type { PluginWebSocketServerLike, UpgradeServerLike, WsEndpoint } from '.
 
 const onvif = require('./lib/node-onvif') as {
   startProbe(ipAddress?: string): Promise<OnvifDiscoveryDevice[]>;
+  getProbeAddresses(ipAddress: string): string[];
   stopProbe(): void;
   OnvifDevice: import('./lib/device-registry').DeviceFactory;
 };
@@ -412,6 +413,9 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   }
 
   async function search(current: PluginSession): Promise<void> {
+    if (current.ipAddress && onvif.getProbeAddresses(current.ipAddress).length === 0) {
+      app.debug(`This server does not have the configured IP address ${current.ipAddress}, searching the default network only`);
+    }
     const [devices] = await Promise.all([
       onvif.startProbe(current.ipAddress),
       resolveCameraHosts(current.cameraConfigs)
@@ -516,7 +520,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     return typeof value === 'object' && value !== null ? value as UnknownRecord : {};
   }
 
-  const PTZ_ERROR_STATUS = { 'unreachable': 502, 'unsupported': 405, 'no-profile': 409, 'closed': 503 };
+  const PTZ_ERROR_STATUS = { 'unreachable': 502, 'unsupported': 405, 'no-profile': 409, 'closed': 503, 'replaced': 409 };
 
   // Shared PUT flow: find the camera, run the PTZ command, which connects to the
   // camera first if necessary, and translate the outcome into a PUT result.
@@ -530,7 +534,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     }
     // Once accepted, this caller's command must outlive the connection of the
     // WebSocket client that moved the camera before.
-    ptzOperators.run(camera, { operator: null }, () => send(camera))
+    ptzOperators.run(camera, { client: null }, () => send(camera))
       .then((): PutHandlerResult => ({ state: 'COMPLETED', statusCode: 200 }), (error: Error) => toPutResult(error instanceof PtzError
         ? new PutError(error.reason === 'unreachable' ? `Failed to connect to camera ${address}: ${error.message}` : error.message, PTZ_ERROR_STATUS[error.reason])
         : error))

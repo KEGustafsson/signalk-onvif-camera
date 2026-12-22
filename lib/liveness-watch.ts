@@ -7,48 +7,39 @@
  */
 
 const config = require('./config/defaults') as { websocket: { movingPingInterval: number; movingTimeout: number } };
+const { getServerTime } = require('./server-clock') as typeof import('./server-clock');
 
 type WsSocket = import('ws').WebSocket;
 
-interface Watch {
-  timer: ReturnType<typeof setInterval>;
-  until: number;
-}
-
 export class LivenessWatch {
-  private readonly watches = new Map<WsSocket, Watch>();
+  private readonly watched = new Set<WsSocket>();
 
-  /** Drops the connection as soon as the client does not respond, until a point in time. */
-  public watch(client: WsSocket, until: number): void {
-    const known = this.watches.get(client);
-    if (known) {
-      known.until = Math.max(known.until, until);
+  /** Drops the connection when the client does not respond, for as long as it is moving a camera. */
+  public watch(client: WsSocket, isMoving: () => boolean): void {
+    if (this.watched.has(client)) {
       return;
     }
-    let heardAt = Date.now();
+    let heardAt = getServerTime();
     const onSignOfLife = (): void => {
-      heardAt = Date.now();
+      heardAt = getServerTime();
     };
     const end = (): void => {
-      clearInterval(watch.timer);
-      this.watches.delete(client);
+      clearInterval(timer);
+      this.watched.delete(client);
       client.off('pong', onSignOfLife);
       client.off('message', onSignOfLife);
       client.off('close', end);
     };
-    const watch: Watch = {
-      until,
-      timer: setInterval(() => {
-        if (Date.now() >= watch.until) {
-          end();
-        } else if (Date.now() - heardAt >= config.websocket.movingTimeout) {
-          client.terminate();
-        } else {
-          client.ping();
-        }
-      }, config.websocket.movingPingInterval)
-    };
-    this.watches.set(client, watch);
+    const timer = setInterval(() => {
+      if (!isMoving()) {
+        end();
+      } else if (getServerTime() - heardAt >= config.websocket.movingTimeout) {
+        client.terminate();
+      } else {
+        client.ping();
+      }
+    }, config.websocket.movingPingInterval);
+    this.watched.add(client);
     client.on('pong', onSignOfLife);
     client.on('message', onSignOfLife);
     client.on('close', end);

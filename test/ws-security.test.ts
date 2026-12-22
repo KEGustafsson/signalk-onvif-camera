@@ -5,6 +5,7 @@
 
 import { EventEmitter } from 'events';
 import type { IncomingMessage } from 'http';
+import WebSocket from 'ws';
 
 import { parseCookies } from '../lib/signalk-security';
 import { FakeCamera } from './helpers/fake-camera';
@@ -183,6 +184,16 @@ describe('WebSocket endpoint security', () => {
     await expect(stopping).resolves.toMatchObject({ result: true });
     expect(camera.actions.slice(-2)).toEqual(['ContinuousMove', 'Stop']);
     await expect(stop(client)).resolves.toEqual(unauthorized);
+
+    // By the time the stop is carried out, the camera would move for someone else.
+    await move(client);
+    const proceed = camera.hold('ContinuousMove');
+    const taking = move(other);
+    await waitFor(() => camera.pendingActions.has('ContinuousMove'));
+    await expect(stop(client)).resolves.toEqual(unauthorized);
+    proceed();
+    await expect(taking).resolves.toMatchObject({ result: true });
+    expect(camera.actions.slice(-2)).toEqual(['ContinuousMove', 'ContinuousMove']);
   });
 
   test('keeps working credentials when others connect or try different ones', async () => {
@@ -310,11 +321,32 @@ describe('WebSocket endpoint security', () => {
       const client = await connectAs('crew-token');
       await client.request('startDiscovery');
       await client.request('connect', { address: ADDRESS });
-      camera.latency.ContinuousMove = 3200; // The plugin gives up after 3 seconds.
+      camera.lostActions.add('ContinuousMove');
       await expect(client.request('ptzMove', { address: ADDRESS, speed: { x: 1 }, timeout: 30 })).resolves.toHaveProperty('error');
+      expect(camera.actions).toContain('ContinuousMove');
       client.close();
       await waitFor(() => camera.actions.includes('Stop'));
-    }, 10000);
+      expect(camera.actions.slice(-2)).toEqual(['ContinuousMove', 'Stop']);
+    });
+
+    test('watches the connection while the camera takes its time to answer', async () => {
+      const intervals = jest.replaceProperty(config, 'websocket', { ...config.websocket, movingPingInterval: 20, movingTimeout: 150 } as never);
+      startPlugin();
+      const client = await connectAs('crew-token');
+      await client.request('startDiscovery');
+      await client.request('connect', { address: ADDRESS });
+      const release = camera.hold('ContinuousMove');
+      client.send(JSON.stringify({ method: 'ptzMove', params: { address: ADDRESS, speed: { x: 1 }, timeout: 30 } }));
+      await waitFor(() => camera.pendingActions.has('ContinuousMove'));
+      const terminate = jest.spyOn(WebSocket.prototype, 'terminate');
+      client.pause();
+      await waitFor(() => terminate.mock.calls.length > 0);
+      terminate.mockRestore();
+      release();
+      await waitFor(() => camera.actions.includes('Stop'));
+      expect(camera.actions.slice(-2)).toEqual(['ContinuousMove', 'Stop']);
+      intervals.restore();
+    });
 
     test('is not affected by a command the camera never accepted', async () => {
       startPlugin();

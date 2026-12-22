@@ -4,10 +4,13 @@
 
 import type { HttpResponseLike, SnapshotResponse } from './types';
 
+const { getServerTime } = require('./server-clock') as typeof import('./server-clock');
+
 export interface MjpegStreamOptions {
   /** Milliseconds between images. */
   interval: number;
-  getFrame(): Promise<SnapshotResponse>;
+  /** Gets the next image, or returns null when there will be no more. */
+  getFrame(): Promise<SnapshotResponse> | null;
   onEnd(): void;
   /** Milliseconds without the viewer taking an image before giving up. */
   stallTimeout?: number;
@@ -70,10 +73,15 @@ export function startMjpegStream(res: HttpResponseLike, options: MjpegStreamOpti
     res.write(`--${BOUNDARY}\r\n`);
 
     while (isActive) {
-      const startedAt = Date.now();
+      const startedAt = getServerTime();
       let delay = options.interval;
       try {
-        const frame = await options.getFrame();
+        const request = options.getFrame();
+        if (!request) {
+          stop();
+          return;
+        }
+        const frame = await request;
         if (!isActive) {
           return;
         }
@@ -85,14 +93,14 @@ export function startMjpegStream(res: HttpResponseLike, options: MjpegStreamOpti
         if (!res.write(`\r\n--${BOUNDARY}\r\n`)) {
           // The viewer is slower than the camera. Wait instead of queueing images
           // in memory; it then gets the latest image rather than a delayed one.
-          const drainStartedAt = Date.now();
+          const drainStartedAt = getServerTime();
           let isDrained = false;
           res.once('drain', () => {
             isDrained = true;
             wake?.();
           });
           await pause(stallTimeout);
-          if (!isDrained && Date.now() - drainStartedAt >= stallTimeout) {
+          if (!isDrained && getServerTime() - drainStartedAt >= stallTimeout) {
             // A viewer that reads nothing would never notice an orderly end.
             res.destroy();
             stop();
@@ -105,7 +113,7 @@ export function startMjpegStream(res: HttpResponseLike, options: MjpegStreamOpti
         delay = Math.min(options.interval * 2 ** failures, MAX_RETRY_DELAY_MS);
       }
       if (isActive) {
-        await pause(Math.max(0, delay - (Date.now() - startedAt)));
+        await pause(Math.max(0, delay - (getServerTime() - startedAt)));
       }
     }
   };

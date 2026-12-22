@@ -11,6 +11,7 @@ import type { Camera } from './device-registry';
 import type { OnvifDeviceLike, SnapshotResponse } from './types';
 
 const { isUnauthorized } = require('./modules/http-client') as typeof import('./modules/http-client');
+const { getServerTime } = require('./server-clock') as typeof import('./server-clock');
 
 export interface FrameBrokerOptions {
   /** Milliseconds for which an image counts as current. */
@@ -45,7 +46,7 @@ export class FrameBroker {
       return current.frame;
     }
 
-    const startedAt = Date.now();
+    const startedAt = getServerTime();
     const frame = this.fetchFrame(device, profile);
     this.frames.set(key, { device, frame });
     const forget = (): void => {
@@ -54,7 +55,7 @@ export class FrameBroker {
       }
     };
     const forgetAt = (time: number): void => {
-      const remaining = time - Date.now();
+      const remaining = time - getServerTime();
       if (remaining > 0) {
         setTimeout(forget, remaining).unref();
       } else {

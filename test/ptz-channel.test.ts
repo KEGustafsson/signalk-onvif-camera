@@ -1,5 +1,6 @@
 import { RequestError } from '../lib/modules/http-client';
 import { PtzChannel, PtzError } from '../lib/ptz-channel';
+import { getServerTime } from '../lib/server-clock';
 import type { OnvifDeviceLike } from '../lib/types';
 
 type Finish = (error: Error | null) => void;
@@ -76,27 +77,26 @@ describe('PtzChannel', () => {
     expect(onSuccess).toHaveBeenCalledTimes(3);
   });
 
-  test('replaces moves that are waiting, and tells everyone the outcome', async () => {
+  test('replaces moves that are waiting, and tells those who sent them', async () => {
     const first = move(0.1);
     await settle();
-    const outdated = [move(0.2), move(0.3)];
-    const latest = move(0.4);
+    const outdated = [move(0.2), move(0.3)].map((result) => expect(result).rejects.toMatchObject({ reason: 'replaced' }));
+    const latest = expect(move(0.4)).rejects.toThrow('refused');
     await finish();
     await first;
     await finish(new Error('refused'));
     expect(sent).toEqual(['move 0.1 0 main', 'move 0.4 0 main']);
-    for (const result of [...outdated, latest]) {
-      await expect(result).rejects.toThrow('refused');
-    }
+    await Promise.all([...outdated, latest]);
   });
 
   test('lets a stop replace everything that is waiting', async () => {
     void move(0.1);
     await settle();
-    const results = [move(0.2), channel.home(), channel.stop(), channel.stop()];
+    const replaced = [move(0.2), channel.home()].map((result) => expect(result).rejects.toMatchObject({ reason: 'replaced' }));
+    const stops = [channel.stop(), channel.stop()];
     await finish();
     await finish();
-    await Promise.all(results);
+    await Promise.all([...replaced, ...stops]);
     expect(sent).toEqual(['move 0.1 0 main', 'stop main']);
   });
 
@@ -113,11 +113,11 @@ describe('PtzChannel', () => {
 
   test('stops at once while a move is still waiting for a connection', async () => {
     connect.mockReturnValue(new Promise(() => undefined));
-    const results = [move(1)];
+    const replaced = expect(move(1)).rejects.toMatchObject({ reason: 'replaced' });
     await settle();
-    results.push(channel.stop());
+    const stopped = channel.stop();
     await finish();
-    await Promise.all(results);
+    await Promise.all([replaced, stopped]);
     expect(sent).toEqual(['stop main']);
   });
 
@@ -200,7 +200,7 @@ describe('PtzChannel', () => {
     });
 
     test('tries again until it succeeds', async () => {
-      const result = channel.stopPersistently(Date.now() + 30000);
+      const result = channel.stopPersistently(getServerTime() + 30000);
       await finish(new Error('lost'));
       await jest.advanceTimersByTimeAsync(1000);
       await finish();
@@ -209,7 +209,7 @@ describe('PtzChannel', () => {
     });
 
     test('gives up when the movement is over', async () => {
-      const result = expect(channel.stopPersistently(Date.now() + 1500)).rejects.toThrow('lost');
+      const result = expect(channel.stopPersistently(getServerTime() + 1500)).rejects.toThrow('lost');
       await finish(new Error('lost'));
       await jest.advanceTimersByTimeAsync(1000);
       await finish(new Error('lost'));
@@ -218,13 +218,36 @@ describe('PtzChannel', () => {
     });
 
     test('leaves the camera to someone who takes over', async () => {
-      const result = channel.stopPersistently(Date.now() + 30000);
+      const result = channel.stopPersistently(getServerTime() + 30000);
       await finish(new Error('lost'));
       void move(1);
       await finish();
       await jest.advanceTimersByTimeAsync(5000);
       await result;
       expect(sent).toEqual(['stop main', 'move 1 0 main']);
+    });
+
+    test('waits for the outcome of what someone else has sent', async () => {
+      const result = channel.stopPersistently(getServerTime() + 30000);
+      await finish(new Error('lost'));
+      const taking = move(1);
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(sent).toEqual(['stop main', 'move 1 0 main']);
+      await finish();
+      await Promise.all([taking, result]);
+      expect(sent).toHaveLength(2);
+    });
+
+    test('goes on when the camera refuses what someone else has sent', async () => {
+      const result = channel.stopPersistently(getServerTime() + 30000);
+      await finish(new Error('lost'));
+      const refused = expect(move(1)).rejects.toThrow('refused');
+      await finish(new Error('refused'));
+      await refused;
+      await jest.advanceTimersByTimeAsync(1000);
+      await finish();
+      await result;
+      expect(sent).toEqual(['stop main', 'move 1 0 main', 'stop main']);
     });
   });
 });

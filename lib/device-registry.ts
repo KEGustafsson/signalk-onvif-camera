@@ -8,7 +8,8 @@ import type { DeviceInformation, OnvifDeviceLike, OnvifDiscoveryDevice } from '.
 
 const { isNoResponse, isUnauthorized } = require('./modules/http-client') as typeof import('./modules/http-client');
 const { PtzChannel } = require('./ptz-channel') as typeof import('./ptz-channel');
-const { findCameraConfig, getEffectivePort, getNamedPort, isConfiguredEndpoint, normalizeAddressKey, parseHttpUrl, toPathSegment } = require('./camera-config') as typeof import('./camera-config');
+const { getServerTime } = require('./server-clock') as typeof import('./server-clock');
+const { createNickname, findCameraConfig, getEffectivePort, getNamedPort, isConfiguredEndpoint, normalizeAddressKey, parseHttpUrl } = require('./camera-config') as typeof import('./camera-config');
 
 export interface Camera {
   /** What clients use to refer to the camera: its host, plus the port if needed. */
@@ -32,6 +33,9 @@ interface CameraState extends Camera {
   keepAddress: boolean;
   /** The credentials that worked last, or else the configured ones. */
   credentials: Credentials;
+  /** How many times clients have entered credentials, and which of those are in use. */
+  entryCount: number;
+  currentEntry: number;
   pending: { credentials: Credentials; promise: Promise<DeviceInformation | null> } | null;
   lastFailure: { error: Error; at: number } | null;
   missedProbes: number;
@@ -90,6 +94,8 @@ function decodeName(name: string): string {
 
 export class DeviceRegistry {
   private readonly cameras = new Map<string, CameraState>();
+  /** The entries of the Camera List that are used, without repeated ones. */
+  private readonly configs: CameraConfig[] = [];
 
   constructor(private readonly options: DeviceRegistryOptions) {
     options.configs.forEach((config) => {
@@ -97,6 +103,7 @@ export class DeviceRegistry {
         options.log(`Camera List has multiple entries for '${config.host}'; only the first is used`);
         return;
       }
+      this.configs.push(config);
       this.add(config.xaddr, { name: null, urn: null, config, keepAddress: true });
     });
   }
@@ -122,6 +129,12 @@ export class DeviceRegistry {
         && (port === null || getEffectivePort(url) === port);
     });
     return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  /** Whether a camera is the one that was found before, possibly forgotten since. */
+  public isSame(before: Camera, now: Camera): boolean {
+    const { urn } = before as CameraState;
+    return before === now || (urn !== null && urn === (now as CameraState).urn);
   }
 
   /** Lets cameras only be stopped from now on. */
@@ -183,6 +196,10 @@ export class DeviceRegistry {
       return camera.pending.promise;
     }
 
+    // Cameras may answer simultaneous attempts in any order. What a client has
+    // entered prevails over the saved credentials, and over what was entered before.
+    const entry = override ? ++camera.entryCount : camera.currentEntry;
+    const isOutdated = (): boolean => entry < camera.currentEntry;
     const device = this.createDevice(camera);
     device.setAuth(credentials.user, credentials.pass);
     const promise = new Promise<DeviceInformation | null>((resolve, reject) => {
@@ -194,25 +211,29 @@ export class DeviceRegistry {
         }
       });
     }).then((information) => {
+      if (isOutdated()) {
+        return information;
+      }
       const selectedProfile = camera.device.getCurrentProfile();
       if (selectedProfile) {
         device.changeProfile(selectedProfile.token);
       }
       camera.device = device;
+      camera.currentEntry = entry;
       camera.isConnected = true;
       camera.isEndpointConfirmed = true;
       camera.credentials = credentials;
-      camera.lastSeenAt = Date.now();
+      camera.lastSeenAt = getServerTime();
       camera.missedProbes = 0;
       camera.lastFailure = null;
       camera.rejections = 0;
       camera.failingSince = null;
-      camera.renewAt = Date.now() + camera.renewalInterval;
+      camera.renewAt = getServerTime() + camera.renewalInterval;
       this.options.onConnected?.(camera, information);
       return information;
     }, (error: Error) => {
-      if (isSameCredentials(credentials, camera.credentials)) {
-        camera.lastFailure = { error, at: Date.now() };
+      if (!isOutdated() && isSameCredentials(credentials, camera.credentials)) {
+        camera.lastFailure = { error, at: getServerTime() };
         if (isUnauthorized(error)) {
           camera.rejections += 1;
           // The credentials that worked last may have been a client's own, and
@@ -248,7 +269,7 @@ export class DeviceRegistry {
       const delay = isUnauthorized(camera.lastFailure.error)
         ? Math.min(MIN_REJECTED_DELAY_MS * 2 ** (camera.rejections - 1), MAX_REJECTED_DELAY_MS)
         : RECONNECT_DELAY_MS;
-      if (Date.now() - camera.lastFailure.at < delay) {
+      if (getServerTime() - camera.lastFailure.at < delay) {
         throw camera.lastFailure.error;
       }
     }
@@ -258,7 +279,7 @@ export class DeviceRegistry {
   /** Records that a camera has just done what it was asked for. */
   public markSeen(target: Camera): void {
     const camera = target as CameraState;
-    camera.lastSeenAt = Date.now();
+    camera.lastSeenAt = getServerTime();
     camera.missedProbes = 0;
     camera.failingSince = null;
     camera.renewalInterval = MIN_RENEWAL_INTERVAL_MS;
@@ -272,7 +293,7 @@ export class DeviceRegistry {
    */
   public markFailed(target: Camera, error: Error): void {
     const camera = target as CameraState;
-    const now = Date.now();
+    const now = getServerTime();
     camera.failingSince ??= now;
     if (!isNoResponse(error)) {
       camera.lastSeenAt = now;
@@ -280,7 +301,12 @@ export class DeviceRegistry {
     const isDue = isUnauthorized(error) || now - camera.failingSince >= FAILING_LIMIT_MS;
     if (camera.isConnected && !camera.pending && isDue && now >= camera.renewAt) {
       camera.renewalInterval = Math.min(camera.renewalInterval * 2, MAX_RENEWAL_INTERVAL_MS);
+      const { device } = camera;
       this.connect(camera).catch((cause: Error) => {
+        if (camera.device !== device) {
+          // A client has connected the camera in the meantime.
+          return;
+        }
         this.options.log(`Failed to connect to ${camera.address} again: ${cause.message}`);
         camera.isConnected = false;
         this.options.onConnectionLost?.(camera);
@@ -289,13 +315,14 @@ export class DeviceRegistry {
   }
 
   private isRecentlySeen(camera: CameraState): boolean {
-    return Date.now() - camera.lastSeenAt < RECENTLY_SEEN_MS;
+    return getServerTime() - camera.lastSeenAt < RECENTLY_SEEN_MS;
   }
 
   // A device that is not in the Camera List itself but shares the host of an
-  // entry, such as another channel of a recorder, uses that entry's credentials.
+  // entry without a port, such as another channel of a recorder, uses that entry's
+  // credentials.
   private getConfiguredCredentials({ config, xaddr }: Pick<CameraState, 'config' | 'xaddr'>): Credentials {
-    return (config ?? findCameraConfig(this.options.configs, xaddr))?.credentials ?? this.options.defaultCredentials;
+    return (config ?? findCameraConfig(this.configs, xaddr))?.credentials ?? this.options.defaultCredentials;
   }
 
   private createDevice({ xaddr, keepAddress }: Pick<CameraState, 'xaddr' | 'keepAddress'>): OnvifDeviceLike {
@@ -348,7 +375,7 @@ export class DeviceRegistry {
       // A Camera List entry without a port. Its host is as far as it can be
       // stretched: anyone on the network can answer a search and claim to be any
       // camera, and would be sent the entry's credentials.
-      const config = findCameraConfig(this.options.configs, xaddr);
+      const config = findCameraConfig(this.configs, xaddr);
       const camera = config && !config.isExact ? candidates.find((candidate) => candidate.config === config) : undefined;
       if (!camera || (camera.isEndpointConfirmed && !(urn && camera.urn === urn))) {
         return undefined;
@@ -361,17 +388,18 @@ export class DeviceRegistry {
       if (!camera) {
         return undefined;
       }
-      if (new URL(camera.xaddr).hostname === new URL(xaddr).hostname) {
+      if (camera.address === new URL(xaddr).hostname) {
         this.moveTo(camera, xaddr);
         return camera;
       }
       const isUnreachable = !camera.isConnected && camera.lastFailure !== null && isNoResponse(camera.lastFailure.error);
       if (!this.isRecentlySeen(camera) && (isUnreachable || camera.missedProbes + 1 >= MAX_MISSED_PROBES)) {
-        // The camera has moved to a new address: list it under that one instead.
+        // The camera has moved to a new address, or to another port that is part of
+        // its address: list it under that one instead.
         this.cameras.delete(camera.address);
         return undefined;
       }
-      // Otherwise it may be one camera reachable at two addresses, e.g. on Ethernet
+      // Otherwise this may be a camera that is reachable at two addresses, e.g. on Ethernet
       // and Wi-Fi, whose answer from the first one was lost.
       elsewhere.add(camera);
       return camera;
@@ -398,7 +426,7 @@ export class DeviceRegistry {
     const address = this.cameras.has(url.hostname) ? `${url.hostname}:${getEffectivePort(url)}` : url.hostname;
     const camera: CameraState = {
       address,
-      nickname: config?.nickname ?? toPathSegment(address),
+      nickname: config?.nickname ?? createNickname(address, address, new Set(this.list().map(({ nickname }) => nickname))),
       config,
       name: config?.name ?? (name ? decodeName(name) : address),
       device,
@@ -408,6 +436,8 @@ export class DeviceRegistry {
       isEndpointConfirmed: false,
       keepAddress,
       credentials: this.getConfiguredCredentials({ config, xaddr }),
+      entryCount: 0,
+      currentEntry: 0,
       pending: null,
       lastFailure: null,
       missedProbes: 0,

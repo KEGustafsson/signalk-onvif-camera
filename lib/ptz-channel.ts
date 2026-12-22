@@ -7,15 +7,17 @@
  * strictly one after another. To keep a slow camera responsive, only what still
  * matters is sent: a new move replaces one that is waiting, and a stop replaces
  * everything that is waiting, even a move that is still connecting to the camera.
+ * Whoever has sent a command that was replaced is told so.
  */
 
 import type { OnvifDeviceLike, UnknownRecord } from './types';
 
 const { isOutcomeUnknown } = require('./modules/http-client') as typeof import('./modules/http-client');
+const { getServerTime } = require('./server-clock') as typeof import('./server-clock');
 
-export type PtzErrorReason = 'unreachable' | 'unsupported' | 'no-profile' | 'closed';
+export type PtzErrorReason = 'unreachable' | 'unsupported' | 'no-profile' | 'closed' | 'replaced';
 
-/** A command that could not be sent. */
+/** A command that was not sent. */
 export class PtzError extends Error {
   constructor(message: string, readonly reason: PtzErrorReason) {
     super(message);
@@ -36,6 +38,8 @@ interface Command {
   kind: 'move' | 'stop' | 'home';
   prepare(): Promise<void>;
   send(device: OnvifDeviceLike, profileToken: string): Promise<void>;
+  /** Asked when it is the command's turn. By default, it is needed. */
+  isNeeded?(): boolean;
   waiting: Array<{ resolve(): void; reject(error: Error): void }>;
 }
 
@@ -46,7 +50,7 @@ export class PtzChannel {
   private isProcessing = false;
   private isClosed = false;
   private wake: () => void = () => undefined;
-  private commandCount = 0;
+  private successCount = 0;
   // What is known about the current movement. A later stop or move has to refer
   // to it, no matter what has changed in the meantime.
   private movingProfile: string | null = null;
@@ -59,7 +63,7 @@ export class PtzChannel {
     const zoom = Number((speed as { z?: number } | undefined)?.z ?? 0);
     // Moves that are waiting are outdated, but a stop is not: should this move
     // fail, the camera must not continue with what it was doing before.
-    return this.enqueue('move', ['move'], () => this.connect(), async (device, profileToken) => {
+    return this.enqueue(['move'], { kind: 'move', prepare: () => this.connect(), send: async (device, profileToken) => {
       const recordMovement = (): void => {
         this.movingProfile = profileToken;
         this.isZooming = zoom !== 0;
@@ -75,50 +79,42 @@ export class PtzChannel {
         }
         throw error;
       });
-    });
+    } });
   }
 
   public stop(): Promise<void> {
-    return this.enqueue('stop', ['move', 'stop', 'home'], () => (
-      // Do not lose time with connecting when the camera can be reached directly.
-      this.hasPtz() ? Promise.resolve() : this.connect()
-    ), async (device, profileToken) => {
-      await new Promise<void>((resolve, reject) => {
-        device.ptzStop((error) => (error ? reject(error) : resolve()), this.movingProfile ?? profileToken);
-      });
-      this.forgetMovement();
-    });
+    return this.enqueue(['move', 'stop', 'home'], this.createStop());
   }
 
   public home(speed?: number): Promise<void> {
-    return this.enqueue('home', ['move', 'home'], () => this.connect(), async (device) => {
+    return this.enqueue(['move', 'home'], { kind: 'home', prepare: () => this.connect(), send: async (device) => {
       await new Promise<void>((resolve, reject) => {
         device.ptzHome(speed, (error) => (error ? reject(error) : resolve()));
       });
       this.forgetMovement();
-    });
+    } });
   }
 
   /**
-   * Stops the camera, trying again until the given time unless someone sends
-   * another command. For when nobody is there to notice that stopping failed.
+   * Stops the camera, trying again until the given time unless it accepts another
+   * command. For when nobody is there to notice that stopping failed.
    */
   public async stopPersistently(until: number): Promise<void> {
+    let attempt = this.stop();
     for (;;) {
-      const attempt = this.stop();
-      const commandCount = this.commandCount;
       try {
         await attempt;
         return;
       } catch (error) {
-        if (Date.now() + STOP_RETRY_DELAY_MS >= until || error instanceof PtzError) {
+        if (getServerTime() + STOP_RETRY_DELAY_MS >= until || error instanceof PtzError) {
           throw error;
         }
       }
+      const { successCount } = this;
       await new Promise((resolve) => setTimeout(resolve, STOP_RETRY_DELAY_MS));
-      if (this.commandCount !== commandCount) {
-        return;
-      }
+      // Commands of others go first. If the camera accepts one, how it moves is no
+      // longer our business. If not, it still does what it has to be stopped from.
+      attempt = this.enqueue([], { ...this.createStop(), isNeeded: () => this.successCount === successCount });
     }
   }
 
@@ -129,6 +125,20 @@ export class PtzChannel {
     this.queue = this.queue.filter((command) => !dropped.includes(command));
     dropped.forEach(({ waiting }) => waiting.forEach(({ reject }) => reject(this.createClosedError())));
     this.wake();
+  }
+
+  private createStop(): Omit<Command, 'waiting'> {
+    return {
+      kind: 'stop',
+      // Do not lose time with connecting when the camera can be reached directly.
+      prepare: () => (this.hasPtz() ? Promise.resolve() : this.connect()),
+      send: async (device, profileToken) => {
+        await new Promise<void>((resolve, reject) => {
+          device.ptzStop((error) => (error ? reject(error) : resolve()), this.movingProfile ?? profileToken);
+        });
+        this.forgetMovement();
+      }
+    };
   }
 
   private createClosedError(): PtzError {
@@ -153,17 +163,23 @@ export class PtzChannel {
     }
   }
 
-  private enqueue(kind: Command['kind'], replaces: Array<Command['kind']>, prepare: Command['prepare'], send: Command['send']): Promise<void> {
-    if (this.isClosed && kind !== 'stop') {
+  private enqueue(replaces: Array<Command['kind']>, command: Omit<Command, 'waiting'>): Promise<void> {
+    if (this.isClosed && command.kind !== 'stop') {
       return Promise.reject(this.createClosedError());
     }
-    this.commandCount += 1;
     return new Promise((resolve, reject) => {
-      const replaced = this.queue.filter((command) => replaces.includes(command.kind));
-      // Whoever waits for a replaced command learns the outcome of this one.
-      const waiting = [...replaced.flatMap((command) => command.waiting), { resolve, reject }];
-      this.queue = this.queue.filter((command) => !replaced.includes(command));
-      this.queue.push({ kind, prepare, send, waiting });
+      const replaced = this.queue.filter(({ kind }) => replaces.includes(kind));
+      const waiting = [{ resolve, reject }];
+      replaced.forEach((other) => {
+        if (other.kind === 'stop') {
+          // Stopping once is what all of them have asked for.
+          waiting.push(...other.waiting);
+        } else {
+          other.waiting.forEach((sender) => sender.reject(new PtzError('Replaced by a later command', 'replaced')));
+        }
+      });
+      this.queue = this.queue.filter((other) => !replaced.includes(other));
+      this.queue.push({ ...command, waiting });
       this.wake();
       if (!this.isProcessing) {
         void this.process();
@@ -188,7 +204,9 @@ export class PtzChannel {
           continue;
         }
         this.queue.shift();
-        await this.send(command);
+        if (command.isNeeded?.() !== false) {
+          await this.send(command);
+        }
       } catch (caught) {
         error = caught as Error;
         this.queue = this.queue.filter((queued) => queued !== command);
@@ -213,6 +231,7 @@ export class PtzChannel {
       this.options.onFailure(error as Error);
       throw error;
     }
+    this.successCount += 1;
     this.options.onSuccess();
   }
 }

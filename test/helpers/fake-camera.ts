@@ -57,6 +57,8 @@ export class FakeCamera {
   /** SOAP operations that have been requested but not carried out yet. */
   public readonly pendingActions = new Set<string>();
   private readonly gates = new Map<string, Promise<void>>();
+  /** SOAP operations that the camera carries out without ever answering. */
+  public readonly lostActions = new Set<string>();
   /** SOAP operations that the camera currently refuses to carry out. */
   public readonly rejectedActions = new Set<string>();
   /** Remains valid after the camera has stopped, for requests still in progress. */
@@ -174,6 +176,10 @@ export class FakeCamera {
     }
 
     this.record(request, 'soap', action, body, 200);
+    if (this.lostActions.has(action)) {
+      request.socket.destroy();
+      return;
+    }
     this.sendSoap(response, 200, this.soapResponse(action));
   }
 

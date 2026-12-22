@@ -57,7 +57,8 @@ function isValidAddress(address: string): boolean {
   if (net.isIPv6(address.replace(/^\[([^\]]+)\](:\d{1,5})?$/, '$1'))) {
     return true;
   }
-  const host = address.replace(/:\d{1,5}$/, '');
+  // A host name may end with a dot, which says that it is complete.
+  const host = address.replace(/:\d{1,5}$/, '').replace(/\.$/, '');
   if (/^[\d.]+$/.test(host)) {
     return isValidIP(host);
   }
@@ -142,6 +143,8 @@ function validatePTZCommand(params: unknown): PTZCommandParams {
     if (typeof command.timeout !== 'number' || command.timeout < 1 || command.timeout > 300) {
       throw new ValidationError('Timeout must be between 1 and 300 seconds', 'timeout');
     }
+    // Cameras are told in whole seconds.
+    return { ...command, timeout: Math.ceil(command.timeout) };
   }
 
   return command;

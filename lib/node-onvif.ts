@@ -36,7 +36,11 @@ function toStringList(value: unknown): string[] {
   return toText(value).split(/\s+/).filter(Boolean);
 }
 
-/** The IPv4 addresses of the network interfaces to search for cameras on. */
+/**
+ * The IPv4 addresses of the network interfaces to search for cameras on. None
+ * when the preferred one is not there: whoever has chosen one network does not
+ * want all the others to be searched because the address has changed.
+ */
 function getProbeAddresses(
   preferred: string | undefined,
   interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = mOs.networkInterfaces()
@@ -46,7 +50,7 @@ function getProbeAddresses(
     // Node.js 18.0 to 18.3 reported the family as a number.
     .filter((info) => !info.internal && (info.family === 'IPv4' || (info.family as unknown) === 4))
     .map((info) => info.address);
-  return preferred && addresses.includes(preferred) ? [preferred] : addresses;
+  return preferred ? addresses.filter((address) => address === preferred) : addresses;
 }
 
 /**

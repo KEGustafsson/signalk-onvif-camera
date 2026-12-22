@@ -26,7 +26,7 @@ const frame: SnapshotResponse = { headers: { 'content-type': 'image/png' }, body
 
 describe('startMjpegStream', () => {
   let response: StubResponse;
-  let getFrame: jest.Mock<Promise<SnapshotResponse>, []>;
+  let getFrame: jest.Mock<Promise<SnapshotResponse> | null, []>;
   let onEnd: jest.Mock;
 
   function start(): ReturnType<typeof startMjpegStream> {
@@ -62,6 +62,22 @@ describe('startMjpegStream', () => {
     await jest.advanceTimersByTimeAsync(100);
     expect(getFrame.mock.calls.length).toBeGreaterThan(1);
     expect(onEnd).not.toHaveBeenCalled();
+  });
+
+  test('keeps its pace when the clock of the server is set back', async () => {
+    start();
+    jest.setSystemTime(Date.now() - 3600000);
+    await jest.advanceTimersByTimeAsync(450);
+    expect(response.frameCount).toBe(5);
+  });
+
+  test('ends when there are no more images', async () => {
+    getFrame.mockReturnValueOnce(Promise.resolve(frame)).mockReturnValueOnce(null);
+    start();
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(response.frameCount).toBe(1);
+    expect(response.end).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalledTimes(1);
   });
 
   test('disconnects a viewer that has stopped reading', async () => {

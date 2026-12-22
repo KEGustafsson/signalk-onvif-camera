@@ -1,3 +1,4 @@
+import { PtzOperators } from '../lib/ptz-operators';
 import { FakeCamera, JPEG_FRAME } from './helpers/fake-camera';
 import type { FakeCameraOptions } from './helpers/fake-camera';
 import { PluginHarness, waitFor } from './helpers/plugin-harness';
@@ -171,6 +172,33 @@ describe('WebSocket API', () => {
       await expect(client.request('ptzStop', { address: ADDRESS })).resolves.toEqual({ id: 'ptzStop', result: true });
       await expect(client.request('ptzHome', { address: ADDRESS })).resolves.toEqual({ id: 'ptzHome', result: true });
       expect(camera.actions.slice(-3)).toEqual(['ContinuousMove', 'Stop', 'GotoHomePosition']);
+    });
+
+    test('tells which commands were carried out when a later one replaces them', async () => {
+      await setUp();
+      await client.request('connect', { address: ADDRESS });
+      const release = camera.hold('ContinuousMove');
+      const other = await harness.connectClient();
+      const first = client.request('ptzMove', { address: ADDRESS, speed: { x: 1 } });
+      await waitFor(() => camera.pendingActions.has('ContinuousMove'));
+      const put = harness.put('home', ADDRESS);
+      const homing = client.request('ptzHome', { address: ADDRESS });
+      await expect(put).resolves.toEqual({ state: 'COMPLETED', statusCode: 409, message: 'Replaced by a later command' });
+      const stopping = other.request('ptzStop', { address: ADDRESS });
+      await expect(homing).resolves.toEqual({ id: 'ptzHome', result: false });
+      release();
+      await expect(first).resolves.toMatchObject({ result: true });
+      await expect(stopping).resolves.toMatchObject({ result: true });
+      expect(camera.actions).not.toContain('GotoHomePosition');
+    });
+
+    test('counts a fractional timeout like the camera, in whole seconds', async () => {
+      const run = jest.spyOn(PtzOperators.prototype, 'run');
+      await setUp();
+      await client.request('ptzMove', { address: ADDRESS, speed: { x: 1 }, timeout: 1.1 });
+      expect(run).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ duration: 2000 }), expect.anything());
+      expect(camera.requests.find((request) => request.action === 'ContinuousMove')?.body).toContain('PT2S');
+      run.mockRestore();
     });
 
     test('never moves after a stop, even while still connecting', async () => {

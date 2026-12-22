@@ -21,7 +21,8 @@ npm install signalk-onvif-camera
 - A camera address can be an IP address, a host name or the URL of the ONVIF
   service, with a port if needed: `192.168.1.50`, `camera.local:8080` or
   `http://192.168.1.50:8000/onvif/device_service`. Without a port, the plugin
-  finds it by searching. With a port, exactly that one is used
+  finds it by searching. With a port, exactly that one is used, and the entry's
+  username and password are not used for anything else at the same address
 
 ## ONVIF Camera Setup
 
@@ -55,8 +56,9 @@ Access the webapp from the Signal K Webapps menu by selecting "Signalk-onvif-cam
 - Disconnect
 - Hide/show controls
 
-- If the browser loses its connection while the camera is moving, the plugin
-  stops the camera within a few seconds
+- If the browser loses its connection while someone is panning, tilting or zooming,
+  the plugin stops the camera within a few seconds. A camera on its way to the
+  home position continues to it
 
 ## Security
 
@@ -147,8 +149,9 @@ app.putSelfPath('sensors.camera.ptz.move', {
 Handlers respond asynchronously with the standard Signal K PUT result. The
 `statusCode` is `200` on success, `400` for invalid input, `404` when the
 camera is neither in the Camera List nor discovered, `405` when the camera has no PTZ support, `409`
-when the camera has no media profile selected, `502` when connecting to or
-commanding the camera fails, and `503` while the plugin is not running.
+when the camera has no media profile selected or a later command has replaced
+this one before it was sent, `502` when connecting to or commanding the camera
+fails, and `503` while the plugin is not running.
 
 ### Runnable example
 
