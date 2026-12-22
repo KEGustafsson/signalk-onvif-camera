@@ -43,6 +43,7 @@ const { validateDeviceAddress, validatePTZCommand } = require('./lib/utils/valid
   validateDeviceAddress(address: unknown): string;
   validatePTZCommand(params: UnknownRecord): UnknownRecord;
 };
+const { PtzOperators } = require('./lib/ptz-operators') as typeof import('./lib/ptz-operators');
 const { isWsWriteAllowed } = require('./lib/signalk-security') as typeof import('./lib/signalk-security');
 const { openWsEndpoint } = require('./lib/ws-endpoint') as typeof import('./lib/ws-endpoint');
 
@@ -457,8 +458,17 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   let discoveredDevices: DeviceSummaryMap = {};
   let discoveryRetryTimer: TimerHandle | null = null;
   let discoveryPendingConns: WsSocket[] = [];
-  // The WebSocket client whose PTZ move is still running, per camera address.
-  const ptzOperators = new Map<string, { conn: WsSocket; until: number }>();
+  const ptzOperators = new PtzOperators<OnvifDeviceLike, WsSocket>({
+    isConnected: (conn) => conn.readyState === WebSocket.OPEN,
+    stop: (device) => {
+      app.debug(`The client that started a PTZ move is gone, stopping ${device.address}`);
+      device.ptzStop((error) => {
+        if (error) {
+          app.debug(`Failed to stop ${device.address}: ${error.message}`);
+        }
+      });
+    }
+  });
   const mjpegStreams = new Map<string, { abort: () => void }>(); // Track active MJPEG streams
   const MAX_MJPEG_STREAMS = 10;
   let mjpegStreamCounter = 0;
@@ -732,7 +742,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
   plugin.stop = function stop() {
     pluginRunning = false;
-    Array.from(ptzOperators.values()).forEach(({ conn }) => stopAbandonedPtzMoves(conn));
+    ptzOperators.releaseAll();
     devices = {};
     deviceNames = {};
     discoveredDevices = {};
@@ -1290,7 +1300,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
     const forgetConnection = (): void => {
       discoveryPendingConns = discoveryPendingConns.filter((pendingConn) => pendingConn !== conn);
-      stopAbandonedPtzMoves(conn);
+      ptzOperators.release(conn);
     };
     conn.on('close', forgetConnection);
     conn.on('error', (error) => {
@@ -1341,27 +1351,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
         getDeviceInfo(conn, params);
         break;
     }
-  }
-
-  // A continuous move runs until it is stopped or times out, and the webapp asks
-  // for long timeouts so that holding a button works. When the client that
-  // started a move disappears (network loss, closed laptop) nobody is left to
-  // release the button, so stop the camera on its behalf.
-  function stopAbandonedPtzMoves(conn: WsSocket): void {
-    ptzOperators.forEach((operator, address) => {
-      if (operator.conn !== conn) {
-        return;
-      }
-      ptzOperators.delete(address);
-      if (Date.now() < operator.until) {
-        app.debug(`The client that started a PTZ move is gone, stopping ${address}`);
-        devices[address]?.ptzStop((error) => {
-          if (error) {
-            app.debug(`Failed to stop ${address}: ${error.message}`);
-          }
-        });
-      }
-    });
   }
 
   function startDiscovery(conn: WsSocket): void {
@@ -1466,11 +1455,17 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
     device.setAuth(authUser, authPass);
 
+    // Connecting reads the profiles again, which selects the first one. Keep the
+    // current selection: it is shared, and changing it requires write access.
+    const selectedProfile = device.getCurrentProfile();
     device.init((error, result) => {
       const res: WsResponse<ConnectResult> = { id: 'connect' };
       if (error) {
         res.error = error.message || error.toString();
       } else {
+        if (selectedProfile) {
+          device.changeProfile(selectedProfile.token);
+        }
         // Include additional info in result
         const currentProfile = device.getCurrentProfile();
 
@@ -1823,12 +1818,13 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       return;
     }
     const timeout = typeof params.timeout === 'number' ? params.timeout : DEFAULT_PTZ_TIMEOUT_SECONDS;
-    ptzOperators.set(address, { conn, until: Date.now() + timeout * 1000 });
+    const accept = ptzOperators.issue(device, { operator: conn, duration: timeout * 1000 });
     device.ptzMove(params, (error) => {
       const res: WsResponse<boolean> = { id: 'ptzMove' };
       if (error) {
         res.error = error.toString();
       } else {
+        accept();
         res.result = true;
       }
       sendWsResponse(conn, res);
@@ -1863,12 +1859,13 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       });
       return;
     }
-    ptzOperators.delete(address);
+    const accept = ptzOperators.issue(device, { operator: null });
     device.ptzStop((error) => {
       const res: WsResponse<boolean> = { id: 'ptzStop' };
       if (error) {
         res.error = error.toString();
       } else {
+        accept();
         res.result = true;
       }
       sendWsResponse(conn, res);
@@ -1921,12 +1918,13 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       ProfileToken: profile.token,
       Speed: 1
     };
-    ptzOperators.delete(address);
+    const accept = ptzOperators.issue(device, { operator: null });
     ptz.gotoHomePosition(ptzParams, (error, _result) => {
       const res: WsResponse<boolean> = { id: 'ptzHome' };
       if (error) {
         res.error = error.toString();
       } else {
+        accept();
         res.result = true;
       }
       sendWsResponse(conn, res);
@@ -2013,13 +2011,14 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
         callback(readyError || makePutErrorResult('Device not available', 502));
         return;
       }
-      // This caller controls the camera now; its move must outlive the previous
-      // operator's WebSocket connection.
-      ptzOperators.delete(address);
+      // Once accepted, this caller's command must outlive the connection of the
+      // WebSocket client that moved the camera before.
+      const accept = ptzOperators.issue(device, { operator: null });
       action(device, (actionError) => {
         if (actionError) {
           callback(makePutErrorResult(getErrorMessage(actionError), 502));
         } else {
+          accept();
           callback({ state: 'COMPLETED', statusCode: 200 });
         }
       });

@@ -76,6 +76,7 @@ interface OnvifDeviceState extends EventEmitter {
   profile_list: ProfileInfo[];
   current_profile: ProfileInfo | null;
   ptz_moving: boolean;
+  ptz_profile_token: string | null;
   _isValidCallback(callback: unknown): boolean;
   _execCallback<TResult>(callback: NodeStyleCallback<TResult> | undefined, arg1: Error | null, arg2?: TResult): void;
   getInformation(): DeviceInformation | null;
@@ -441,6 +442,7 @@ function OnvifDevice(this: OnvifDeviceState, params: OnvifDeviceParams) {
   this.profile_list = [];
   this.current_profile = null;
   this.ptz_moving = false;
+  this.ptz_profile_token = null;
 
   EventEmitter.call(this);
 }
@@ -587,6 +589,7 @@ OnvifDevice.prototype.ptzMove = function (this: OnvifDeviceState, params: PtzMov
       Velocity: { x, y, z },
       Timeout: timeout
     }).then(() => {
+      this.ptz_profile_token = currentProfile.token;
       resolve();
     }).catch((error: Error) => {
       reject(error);
@@ -623,8 +626,10 @@ OnvifDevice.prototype.ptzStop = function (this: OnvifDeviceState, callback?: Nod
     }
 
     this.ptz_moving = false;
+    // Stop the movement through the profile that started it, which may no longer
+    // be the current one.
     ptzService.stop({
-      ProfileToken: currentProfile.token,
+      ProfileToken: this.ptz_profile_token ?? currentProfile.token,
       PanTilt: true,
       Zoom: true
     }).then((result) => {

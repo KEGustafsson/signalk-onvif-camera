@@ -140,7 +140,7 @@ describe('WebSocket endpoint security', () => {
   afterEach(async () => {
     config.websocket.pingInterval = originalPingInterval;
     plugin.stop();
-    server.closeAllConnections();
+    server.closeAllConnections?.(); // Node.js 18.2+
     await new Promise((resolve) => server.close(resolve));
     await camera.stop();
     jest.restoreAllMocks();
@@ -193,6 +193,16 @@ describe('WebSocket endpoint security', () => {
     expect(camera.actions).not.toContain('ContinuousMove');
     expect(camera.actions).not.toContain('Stop');
     expect(camera.actions).not.toContain('GotoHomePosition');
+  });
+
+  test('keeps the selected profile when a read-only user connects', async () => {
+    startPlugin();
+    const crew = await connectAs('crew-token');
+    await crew.request('startDiscovery');
+    await crew.request('connect', { address: ADDRESS });
+    await crew.request('changeProfile', { address: ADDRESS, token: 'sub' });
+    await (await connectAs('reader-token')).request('connect', { address: ADDRESS });
+    await expect(crew.request('getProfiles', { address: ADDRESS })).resolves.toHaveProperty('result.current', 'sub');
   });
 
   test('checks PTZ commands against the same paths as the PUT API', async () => {
@@ -273,6 +283,40 @@ describe('WebSocket endpoint security', () => {
       await closed;
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(camera.actions.filter((action) => action === 'Stop')).toHaveLength(1);
+    });
+
+    test('stops the camera when the client leaves before its move is carried out', async () => {
+      startPlugin();
+      const client = await connectAs('crew-token');
+      await client.request('startDiscovery');
+      await client.request('connect', { address: ADDRESS });
+      client.send(JSON.stringify({ method: 'ptzMove', params: { address: ADDRESS, speed: { x: 1 }, timeout: 30 } }));
+      client.close();
+      await waitFor(() => camera.actions.includes('Stop'));
+      expect(camera.actions.slice(-2)).toEqual(['ContinuousMove', 'Stop']);
+    });
+
+    test('is not affected by a command the camera never accepted', async () => {
+      startPlugin();
+      const mover = await connectAndMove(30);
+      const other = await connectAs('crew-token');
+      // The fake camera accepts whole seconds only, like the PTZ service itself.
+      await expect(other.request('ptzMove', { address: ADDRESS, speed: { x: 1 }, timeout: 1.5 })).resolves.toHaveProperty('error');
+      const closed = other.closed();
+      other.close();
+      await closed;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(camera.actions).not.toContain('Stop');
+      mover.drop();
+      await waitFor(() => camera.actions.includes('Stop'));
+    });
+
+    test('stops the movement through the profile that started it', async () => {
+      startPlugin();
+      const client = await connectAndMove(30);
+      await client.request('changeProfile', { address: ADDRESS, token: 'sub' });
+      await client.request('ptzStop', { address: ADDRESS });
+      expect(camera.requests.find((request) => request.action === 'Stop')?.body).toContain('>main</');
     });
 
     test('leaves the camera alone when another client has taken over', async () => {
