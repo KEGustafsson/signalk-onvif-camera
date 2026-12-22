@@ -39,13 +39,16 @@ export interface HttpRequest {
   isRepeatable?: boolean;
 }
 
-export interface HttpResponse {
+interface Answer {
   statusCode: number;
   statusMessage: string;
   headers: IncomingHttpHeaders;
   body: Buffer;
+}
+
+export interface HttpResponse extends Answer {
   /** Whether the camera may have carried out the same request before this answer. */
-  isRepeated?: boolean;
+  isRepeated: boolean;
 }
 
 /** A request that ended without a complete response. */
@@ -93,7 +96,7 @@ function storeAuthSession(key: string, session: AuthSession): void {
   }
 }
 
-function sendOnce(request: HttpRequest, authorization: string | undefined, remaining: number): Promise<HttpResponse> {
+function sendOnce(request: HttpRequest, authorization: string | undefined, remaining: number): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const { body, url } = request;
     const isTls = url.protocol === 'https:';
@@ -119,11 +122,11 @@ function sendOnce(request: HttpRequest, authorization: string | undefined, remai
     // later, and an 'error' event without a listener would crash the server.
     let req: ClientRequest | undefined = undefined;
     let wasSent = false;
-    const succeed = (response: HttpResponse): void => {
+    const succeed = (response: Answer): void => {
       clearTimeout(deadlineTimer);
       resolve(response);
     };
-    let challenge: HttpResponse | null = null;
+    let challenge: Answer | null = null;
     const fail = (message: string, ErrorType = RequestError): void => {
       clearTimeout(deadlineTimer);
       if (challenge) {
@@ -139,7 +142,7 @@ function sendOnce(request: HttpRequest, authorization: string | undefined, remai
       req = (isTls ? mHttps : mHttp).request(options, (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
-        const createResponse = (): HttpResponse => ({
+        const createResponse = (): Answer => ({
           statusCode: res.statusCode ?? 0,
           statusMessage: res.statusMessage ?? '',
           headers: res.headers,
@@ -178,8 +181,15 @@ function sendOnce(request: HttpRequest, authorization: string | undefined, remai
   });
 }
 
-async function send(request: HttpRequest, authorization: string | undefined, startedAt: number): Promise<HttpResponse> {
-  const remaining = (): number => Math.max(1, request.deadline - (getServerTime() - startedAt));
+/** All that is sent and received for one request. */
+interface Exchange {
+  startedAt: number;
+  /** Whether the camera may have carried out the request although it was sent again. */
+  isRepeated: boolean;
+}
+
+async function send(request: HttpRequest, authorization: string | undefined, exchange: Exchange): Promise<Answer> {
+  const remaining = (): number => Math.max(1, request.deadline - (getServerTime() - exchange.startedAt));
   const isRepeatable = request.isRepeatable ?? (request.method ?? 'GET') === 'GET';
   try {
     return await sendOnce(request, authorization, remaining());
@@ -188,10 +198,8 @@ async function send(request: HttpRequest, authorization: string | undefined, sta
     if (!(error instanceof StaleConnectionError) || (error.wasSent && !isRepeatable)) {
       throw error;
     }
-    const { wasSent } = error;
-    return sendOnce(request, authorization, remaining()).then((response) => ({ ...response, isRepeated: wasSent }), (cause: RequestError) => {
-      throw new RequestError(cause.message, wasSent || cause.wasSent);
-    });
+    exchange.isRepeated ||= error.wasSent;
+    return sendOnce(request, authorization, remaining());
   }
 }
 
@@ -221,10 +229,19 @@ export function isUnauthorized(error: unknown): boolean {
 
 /** Sends a request, authenticating with the given credentials when asked to. */
 export async function httpRequest(request: HttpRequest): Promise<HttpResponse> {
-  const startedAt = getServerTime();
+  const exchange: Exchange = { startedAt: getServerTime(), isRepeated: false };
+  try {
+    const response = await authenticate(request, exchange);
+    return { ...response, isRepeated: exchange.isRepeated };
+  } catch (error) {
+    throw exchange.isRepeated ? new RequestError((error as Error).message, true) : error;
+  }
+}
+
+async function authenticate(request: HttpRequest, exchange: Exchange): Promise<Answer> {
   const { user, pass = '', url } = request;
   if (!user) {
-    return send(request, undefined, startedAt);
+    return send(request, undefined, exchange);
   }
 
   const isBasicAllowed = request.allowBasicAuth === true;
@@ -243,8 +260,8 @@ export async function httpRequest(request: HttpRequest): Promise<HttpResponse> {
 
   const known = authSessions.get(sessionKey);
   const reused = known?.isReusable ? known : undefined;
-  const isFirstReuse = reused?.nonceCount === 1 && startedAt - reused.usedAt < NONCE_LIFETIME_MS;
-  const response = await send(request, reused && authorize(reused), startedAt);
+  const isFirstReuse = reused?.nonceCount === 1 && exchange.startedAt - reused.usedAt < NONCE_LIFETIME_MS;
+  const response = await send(request, reused && authorize(reused), exchange);
   if (response.statusCode !== 401) {
     return response;
   }
@@ -260,12 +277,12 @@ export async function httpRequest(request: HttpRequest): Promise<HttpResponse> {
     usedAt: 0,
     isReusable: known?.isReusable !== false && !isFirstReuse
   };
-  const retried = await send(request, authorize(session), startedAt);
+  const retried = await send(request, authorize(session), exchange);
   if (retried.statusCode === 401) {
     // Wrong credentials. Start afresh next time, when they may have changed.
     authSessions.delete(sessionKey);
   } else {
     storeAuthSession(sessionKey, session);
   }
-  return { ...retried, isRepeated: response.isRepeated || retried.isRepeated };
+  return retried;
 }

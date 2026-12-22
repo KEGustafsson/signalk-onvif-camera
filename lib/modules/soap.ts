@@ -161,7 +161,7 @@ OnvifSoap.prototype._request = async function (this: OnvifSoapState, oxaddr: URL
   }
 
   const xml = response.body.toString('utf8');
-  const isRepeated = response.isRepeated === true;
+  const { isRepeated } = response;
   if(response.statusCode === 200) {
     return { xml, isRepeated };
   }

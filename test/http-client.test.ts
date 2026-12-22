@@ -5,7 +5,7 @@
 
 import type { RequestListener } from 'http';
 import { createServer } from 'net';
-import type { AddressInfo, Socket } from 'net';
+import type { AddressInfo, Server, Socket } from 'net';
 
 import { httpRequest, isOutcomeUnknown } from '../lib/modules/http-client';
 import type { HttpRequest, HttpResponse } from '../lib/modules/http-client';
@@ -213,20 +213,27 @@ describe('httpRequest', () => {
     });
 
     describe('that close an idle connection just as it is reused', () => {
-      const connections: Socket[] = [];
+      const OK = 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok';
 
-      /** Answers one request per connection, then resets it on the next one. */
-      async function start(maxConnections = Infinity): Promise<string> {
-        connections.length = 0;
+      /**
+       * Starts a camera that has answered one request already and resets the
+       * connection on the second one.
+       * @param answer handles the requests after that
+       */
+      async function start(answer: (socket: Socket, server: Server) => void): Promise<{ url: string; countRequests(): number }> {
+        const connections: Socket[] = [];
+        let count = 0;
         const server = createServer((socket) => {
           connections.push(socket);
-          let requests = 0;
           socket.on('error', () => undefined);
           socket.on('data', () => {
-            if (++requests > 1 || connections.length > maxConnections) {
+            count += 1;
+            if (count === 1) {
+              socket.write(OK);
+            } else if (count === 2) {
               socket.resetAndDestroy();
             } else {
-              socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok');
+              answer(socket, server);
             }
           });
         });
@@ -238,26 +245,38 @@ describe('httpRequest', () => {
         const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
         await get(url);
         await new Promise((resolve) => setImmediate(resolve));
-        return url;
+        return { url, countRequests: () => count };
       }
 
-      test('get a request again if repeating it makes no difference', async () => {
-        await expect(get(await start())).resolves.toMatchObject({ statusCode: 200 });
-        expect(connections).toHaveLength(2);
-        await expect(get(await start(), { method: 'POST', body: 'x', isRepeatable: true })).resolves.toMatchObject({ statusCode: 200 });
-        expect(connections).toHaveLength(2);
+      test.each<Partial<HttpRequest>>([{}, { method: 'POST', body: 'x', isRepeatable: true }])('get the request %j again, as repeating it makes no difference', async (options) => {
+        const { url, countRequests } = await start((socket) => socket.write(OK));
+        await expect(get(url, options)).resolves.toMatchObject({ statusCode: 200, isRepeated: true });
+        expect(countRequests()).toBe(3);
       });
 
       test('do not get any other request again, as they may have carried it out', async () => {
-        const error: unknown = await get(await start(), { method: 'POST', body: 'x' }).catch((cause: unknown) => cause);
+        const { url, countRequests } = await start((socket) => socket.write(OK));
+        const error: unknown = await get(url, { method: 'POST', body: 'x' }).catch((cause: unknown) => cause);
         expect(isOutcomeUnknown(error)).toBe(true);
-        expect(connections).toHaveLength(1);
+        expect(countRequests()).toBe(2);
+      });
+
+      test('may have carried out a request even if logging in for the second one fails', async () => {
+        const { url, countRequests } = await start((socket, server) => {
+          server.close();
+          socket.end('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm="r", nonce="n"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+        });
+        const error: unknown = await get(url, { method: 'POST', body: 'x', isRepeatable: true }).catch((cause: unknown) => cause);
+        expect(String(error)).toContain('ECONNREFUSED');
+        expect(isOutcomeUnknown(error)).toBe(true);
+        expect(countRequests()).toBe(3);
       });
 
       test('may have carried out a request that they do not answer the second time either', async () => {
-        const error: unknown = await get(await start(1), { method: 'POST', body: 'x', isRepeatable: true }).catch((cause: unknown) => cause);
+        const { url, countRequests } = await start((socket) => socket.resetAndDestroy());
+        const error: unknown = await get(url, { method: 'POST', body: 'x', isRepeatable: true }).catch((cause: unknown) => cause);
         expect(isOutcomeUnknown(error)).toBe(true);
-        expect(connections).toHaveLength(2);
+        expect(countRequests()).toBe(3);
       });
     });
   });
