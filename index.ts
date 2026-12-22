@@ -418,6 +418,11 @@ function isNetworkError(error: Error): boolean {
   return error.message.includes('Network Error:');
 }
 
+/** Whether a camera has rejected the credentials, for which there is no common error code. */
+function isUnauthorized(error: Error): boolean {
+  return /\b401\b|(?:not |un)authori[sz]ed|authori[sz]ation failed|failed authentication/i.test(error.message);
+}
+
 /** Whether a network error means that nothing was sent to the camera. */
 function isUnreachable(error: Error): boolean {
   return /ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND/.test(error.message);
@@ -1469,7 +1474,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
         res.error = error.message || error.toString();
         if (isRequested) {
           device.setAuth(working.user, working.pass);
-        } else if (!isNetworkError(error)) {
+        } else if (isUnauthorized(error)) {
           // They no longer work. Try the configured ones next time.
           clientCredentials.delete(device);
         }

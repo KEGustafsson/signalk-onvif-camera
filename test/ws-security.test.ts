@@ -266,6 +266,12 @@ describe('WebSocket endpoint security', () => {
     await expect(reader.request('connect', { address: ADDRESS })).resolves.toHaveProperty('result');
     await expect(crew.request('connect', { address: ADDRESS, user: 'onvif', pass: 'typo' })).resolves.toHaveProperty('error');
     await expect(crew.request('ptzMove', { address: ADDRESS, speed: { x: 1 } })).resolves.toMatchObject({ result: true });
+
+    // Other problems do not mean that the credentials are wrong.
+    camera.lostActions.add('GetProfiles');
+    await expect(reader.request('connect', { address: ADDRESS })).resolves.toHaveProperty('error');
+    camera.lostActions.clear();
+    await expect(reader.request('connect', { address: ADDRESS })).resolves.toHaveProperty('result');
   });
 
   test('checks PTZ commands against the same paths as the PUT API', async () => {
