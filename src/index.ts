@@ -750,7 +750,7 @@ import {
       const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
       const modal = target?.closest('.modal');
       if (modal instanceof HTMLElement) {
-        $(modal).modal('hide');
+        this.hideModal(modal);
       }
     }
 
@@ -758,7 +758,16 @@ import {
       const target = event.target;
       const currentTarget = event.currentTarget;
       if (target instanceof HTMLElement && currentTarget instanceof HTMLElement && target === currentTarget) {
-        $(currentTarget).modal('hide');
+        this.hideModal(currentTarget);
+      }
+    }
+
+    // All ways to dismiss a message end up here.
+    private hideModal(modal: HTMLElement): void {
+      $(modal).modal('hide');
+      if (modal === this.el.mdl_msg.get(0)) {
+        // Without a login nothing works, so remind the user next time.
+        this._loginPromptShown = false;
       }
     }
 

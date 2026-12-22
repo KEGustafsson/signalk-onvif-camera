@@ -43,8 +43,9 @@ const { validateDeviceAddress, validatePTZCommand } = require('./lib/utils/valid
   validateDeviceAddress(address: unknown): string;
   validatePTZCommand(params: UnknownRecord): UnknownRecord;
 };
-const { isWsWriteAllowed } = require('./lib/signalk-security') as typeof import('./lib/signalk-security');
+const { isStillAuthenticated, isWsWriteAllowed } = require('./lib/signalk-security') as typeof import('./lib/signalk-security');
 const { openWsEndpoint } = require('./lib/ws-endpoint') as typeof import('./lib/ws-endpoint');
+const { websocket: { pingInterval: ACCESS_CHECK_INTERVAL_MS } } = require('./lib/config/defaults') as { websocket: { pingInterval: number } };
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 type WsSocket = import('ws').WebSocket;
@@ -456,6 +457,8 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   let discoveredDevices: DeviceSummaryMap = {};
   let discoveryRetryTimer: TimerHandle | null = null;
   let discoveryPendingConns: WsSocket[] = [];
+  // The addresses of the cameras that each client has moved.
+  const movedCameras = new WeakMap<WsSocket, Set<string>>();
   const mjpegStreams = new Map<string, { abort: () => void }>(); // Track active MJPEG streams
   const MAX_MJPEG_STREAMS = 10;
   let mjpegStreamCounter = 0;
@@ -957,25 +960,23 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     return undefined;
   }
 
-  // The Signal K paths that allow a WebSocket command. PUT permission for one of
-  // them is enough. Commands that only read have none. Connecting with the
-  // configured credentials is how a client starts viewing, so it is open to
-  // read-only users; replacing them is not.
-  function getWsWritePaths(method: WsMethodId, params: UnknownRecord): string[] {
+  // The Signal K path a WebSocket command needs PUT permission for, or null for
+  // commands that only read. Connecting with the configured credentials is how a
+  // client starts viewing, so it is open to read-only users; replacing them is not.
+  function getWsWritePath(method: WsMethodId, params: UnknownRecord): string | null {
     switch (method) {
       case 'ptzMove':
-        return [`${PTZ_PUT_BASE_PATH}.move`];
+        return `${PTZ_PUT_BASE_PATH}.move`;
       case 'ptzStop':
-        // Whoever may move a camera must be able to stop it.
-        return [`${PTZ_PUT_BASE_PATH}.stop`, `${PTZ_PUT_BASE_PATH}.move`];
+        return `${PTZ_PUT_BASE_PATH}.stop`;
       case 'ptzHome':
-        return [`${PTZ_PUT_BASE_PATH}.home`];
+        return `${PTZ_PUT_BASE_PATH}.home`;
       case 'changeProfile':
-        return [CAMERA_BASE_PATH];
+        return CAMERA_BASE_PATH;
       case 'connect':
-        return params.user !== undefined || params.pass !== undefined ? [CAMERA_BASE_PATH] : [];
+        return params.user !== undefined || params.pass !== undefined ? CAMERA_BASE_PATH : null;
       default:
-        return [];
+        return null;
     }
   }
 
@@ -1047,8 +1048,17 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     let isActive = true;
     let frameTimer: TimerHandle | null = null;
 
+    // The server checks access only when the stream starts.
+    const accessTimer = setInterval(() => {
+      if (!isStillAuthenticated(app.securityStrategy, req)) {
+        stopStream(true);
+      }
+    }, ACCESS_CHECK_INTERVAL_MS);
+    accessTimer.unref();
+
     const stopStream = (endResponse: boolean): void => {
       isActive = false;
+      clearInterval(accessTimer);
       if (frameTimer) {
         clearTimeout(frameTimer);
         frameTimer = null;
@@ -1297,8 +1307,10 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   }
 
   function handleWsCommand(conn: WsSocket, request: IncomingMessage, method: WsMethodId, params: UnknownRecord): void {
-    const writePaths = getWsWritePaths(method, params);
-    if (writePaths.length > 0 && !writePaths.some((path) => isWsWriteAllowed(app.securityStrategy, request, path))) {
+    const writePath = getWsWritePath(method, params);
+    // Whoever has set a camera in motion can stop it, too.
+    const isOwnStop = method === 'ptzStop' && movedCameras.get(conn)?.has(getStringValue(params.address) ?? '') === true;
+    if (writePath !== null && !isWsWriteAllowed(app.securityStrategy, request, writePath) && !isOwnStop) {
       sendWsResponse(conn, { id: method, error: 'Unauthorized' });
       return;
     }
@@ -1798,6 +1810,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       });
       return;
     }
+    movedCameras.set(conn, (movedCameras.get(conn) ?? new Set<string>()).add(address));
     device.ptzMove(params, (error) => {
       const res: WsResponse<boolean> = { id: 'ptzMove' };
       if (error) {

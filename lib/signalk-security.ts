@@ -1,5 +1,6 @@
 /**
- * Signal K authentication for the plugin's own WebSocket endpoint.
+ * Signal K authentication for the plugin's own WebSocket endpoint, and for HTTP
+ * responses that go on for a long time.
  *
  * HTTP routes and PUT handlers are protected by the server before they reach
  * the plugin, but a WebSocket upgrade never passes through Express: for those,
@@ -47,6 +48,13 @@ export function parseCookies(header: string | undefined): Record<string, string>
   return cookies;
 }
 
+function parseCredentials(request: IncomingMessage): Required<Pick<UpgradeRequest, 'cookies' | 'query'>> {
+  return {
+    cookies: parseCookies(request.headers?.cookie),
+    query: Object.fromEntries(new URL(request.url || '/', 'ws://localhost').searchParams)
+  };
+}
+
 /**
  * Whether a WebSocket client may connect (or stay connected) at all.
  *
@@ -63,9 +71,32 @@ export function isWsAuthenticated(strategy: SecurityStrategyLike | undefined, re
 
   const upgradeRequest = request as UpgradeRequest;
   try {
-    upgradeRequest.cookies = parseCookies(request.headers?.cookie);
-    upgradeRequest.query = Object.fromEntries(new URL(request.url || '/', 'ws://localhost').searchParams);
+    Object.assign(upgradeRequest, parseCredentials(request));
     strategy.authorizeWS(upgradeRequest);
+    return true;
+  } catch (_error) {
+    return false;
+  }
+}
+
+/**
+ * Whether the sender of an HTTP request that the server has let through still has
+ * access. The server only asks once, when the request arrives.
+ */
+export function isStillAuthenticated(strategy: SecurityStrategyLike | undefined, request: object): boolean {
+  if (typeof strategy?.authorizeWS !== 'function') {
+    // There is no way to tell, so the server's decision stands.
+    return true;
+  }
+  try {
+    // A copy, because Express does not allow every property to be replaced.
+    const { cookies, query } = parseCredentials(request as IncomingMessage);
+    strategy.authorizeWS(Object.create(request, {
+      cookies: { value: cookies },
+      query: { value: query },
+      skPrincipal: { value: undefined, writable: true },
+      skIsAuthenticated: { value: undefined, writable: true }
+    }) as IncomingMessage);
     return true;
   } catch (_error) {
     return false;

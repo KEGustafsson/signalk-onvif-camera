@@ -201,29 +201,33 @@ describe('WebSocket endpoint security', () => {
     await expect(crew.request('getProfiles', { address: ADDRESS })).resolves.toHaveProperty('result.current', 'sub');
   });
 
-  test('keeps a profile that is selected while another user connects', async () => {
+  // Reconnecting reads the profiles first and then more about each of them.
+  test.each(['GetProfiles', 'GetStreamUri'])('keeps a profile that is selected while another user connects, before %s', async (action) => {
     startPlugin();
     const crew = await connectAs('crew-token');
     await crew.request('startDiscovery');
     await crew.request('connect', { address: ADDRESS });
     const reader = await connectAs('reader-token');
-    const requestCount = camera.requests.length;
+    camera.latency[action] = 150;
     const connected = reader.request('connect', { address: ADDRESS });
-    // From here on, the profiles have been read but not everything about them.
-    await waitFor(() => camera.actions.slice(requestCount).includes('GetStreamUri'));
+    await waitFor(() => camera.pendingActions.has(action));
     await crew.request('changeProfile', { address: ADDRESS, token: 'sub' });
     await expect(connected).resolves.toHaveProperty('result');
     await expect(crew.request('getProfiles', { address: ADDRESS })).resolves.toHaveProperty('result.current', 'sub');
   });
 
-  test('lets whoever may move a camera stop it, too', async () => {
+  test('lets whoever has moved a camera stop it, too', async () => {
     startPlugin();
     const client = await connectAs('crew-token');
     await client.request('startDiscovery');
     await client.request('connect', { address: ADDRESS });
     security.shouldAllowPut = (_request: unknown, _context: string, _source: unknown, path: string) => path.endsWith('.move');
+    await expect(client.request('ptzStop', { address: ADDRESS })).resolves.toMatchObject({ error: 'Unauthorized' });
+    await client.request('ptzMove', { address: ADDRESS, speed: { x: 1 } });
     await expect(client.request('ptzStop', { address: ADDRESS })).resolves.toMatchObject({ result: true });
     await expect(client.request('ptzHome', { address: ADDRESS })).resolves.toMatchObject({ error: 'Unauthorized' });
+    // Another client with the same rights has not set anything in motion.
+    await expect((await connectAs('crew-token')).request('ptzStop', { address: ADDRESS })).resolves.toMatchObject({ error: 'Unauthorized' });
   });
 
   test('checks PTZ commands against the same paths as the PUT API', async () => {

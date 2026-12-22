@@ -63,6 +63,7 @@ is enabled:
 "Allow readonly access" in the server's security settings gives visitors who are
 not logged in the same access as read-only users. PTZ commands are authorized
 like PUT requests, so access control lists for `sensors.camera.ptz.*` apply.
+Whoever has set a camera in motion can stop it, too.
 
 (\*) Signal K servers older than 2.31 restrict plugin HTTP routes, and thereby
 camera images, to admin users.

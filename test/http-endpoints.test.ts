@@ -463,6 +463,33 @@ describe('HTTP endpoint handlers', () => {
       expect(mockStopProbe).toHaveBeenCalled();
     });
 
+    test('ends the stream of a viewer who has lost access', async () => {
+      const authorizeWS = jest.fn();
+      mockApp.securityStrategy = { authorizeWS } as never;
+      await restartWithDiscoveredDevice('10.0.0.21', (_callback) => undefined);
+      jest.useFakeTimers();
+      try {
+        const res = makeRes();
+        const req = Object.assign(makeReq({ address: '10.0.0.21' }), { url: '/mjpeg?token=abc', headers: { cookie: 'JAUTHENTICATION=xyz' } });
+        // Express 5 has a query that cannot be replaced.
+        Object.defineProperty(req, 'query', { value: { address: '10.0.0.21' }, writable: false });
+        // A camera that never answers would end the stream after 10 seconds.
+        mockFetchSnapshot.mockImplementation((callback) => callback(null, { body: Buffer.from('x'), headers: {} }));
+        routes['/plugins/signalk-onvif-camera/mjpeg'](req, res);
+
+        jest.advanceTimersByTime(30000);
+        expect(authorizeWS.mock.calls[0][0]).toMatchObject({ cookies: { JAUTHENTICATION: 'xyz' }, query: { token: 'abc' } });
+        expect(res.end).not.toHaveBeenCalled();
+        authorizeWS.mockImplementation(() => {
+          throw new Error('Expired access token');
+        });
+        jest.advanceTimersByTime(30000);
+        expect(res.end).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     test('should close active mjpeg responses on plugin.stop()', async () => {
       await restartWithDiscoveredDevice('10.0.0.21', (_callback) => undefined);
 

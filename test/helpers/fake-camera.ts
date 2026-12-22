@@ -50,6 +50,10 @@ function unescapeXml(value: string): string {
 
 export class FakeCamera {
   public readonly requests: FakeCameraRequest[] = [];
+  /** Milliseconds a SOAP operation takes before the camera carries it out. */
+  public readonly latency: Record<string, number> = {};
+  /** SOAP operations that have been requested but not carried out yet. */
+  public readonly pendingActions = new Set<string>();
   private readonly options: Required<Omit<FakeCameraOptions, 'onSnapshot'>> & Pick<FakeCameraOptions, 'onSnapshot'>;
   private readonly server: Server;
   private readonly nonces = new Map<string, number>();
@@ -99,7 +103,12 @@ export class FakeCamera {
       if (request.url?.startsWith('/snapshot')) {
         this.handleSnapshot(request, response);
       } else {
-        this.handleSoap(request, response, body);
+        const action = body.match(/<s:Body><(?:\w+:)?(\w+)/)?.[1] ?? 'Unknown';
+        this.pendingActions.add(action);
+        setTimeout(() => {
+          this.pendingActions.delete(action);
+          this.handleSoap(request, response, action, body);
+        }, this.latency[action] ?? 0);
       }
     });
   }
@@ -123,8 +132,7 @@ export class FakeCamera {
     response.end(JPEG_FRAME);
   }
 
-  private handleSoap(request: IncomingMessage, response: ServerResponse, body: string): void {
-    const action = body.match(/<s:Body><(?:\w+:)?(\w+)/)?.[1] ?? 'Unknown';
+  private handleSoap(request: IncomingMessage, response: ServerResponse, action: string, body: string): void {
     const { soapAuth } = this.options;
 
     if (!PRE_AUTH_ACTIONS.has(action)) {
