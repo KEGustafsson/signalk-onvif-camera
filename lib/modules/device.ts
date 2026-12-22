@@ -76,7 +76,6 @@ interface OnvifDeviceState extends EventEmitter {
   profile_list: ProfileInfo[];
   current_profile: ProfileInfo | null;
   ptz_moving: boolean;
-  ptz_profile_token: string | null;
   _isValidCallback(callback: unknown): boolean;
   _execCallback<TResult>(callback: NodeStyleCallback<TResult> | undefined, arg1: Error | null, arg2?: TResult): void;
   getInformation(): DeviceInformation | null;
@@ -442,7 +441,6 @@ function OnvifDevice(this: OnvifDeviceState, params: OnvifDeviceParams) {
   this.profile_list = [];
   this.current_profile = null;
   this.ptz_moving = false;
-  this.ptz_profile_token = null;
 
   EventEmitter.call(this);
 }
@@ -589,7 +587,6 @@ OnvifDevice.prototype.ptzMove = function (this: OnvifDeviceState, params: PtzMov
       Velocity: { x, y, z },
       Timeout: timeout
     }).then(() => {
-      this.ptz_profile_token = currentProfile.token;
       resolve();
     }).catch((error: Error) => {
       reject(error);
@@ -626,10 +623,8 @@ OnvifDevice.prototype.ptzStop = function (this: OnvifDeviceState, callback?: Nod
     }
 
     this.ptz_moving = false;
-    // Stop the movement through the profile that started it, which may no longer
-    // be the current one.
     ptzService.stop({
-      ProfileToken: this.ptz_profile_token ?? currentProfile.token,
+      ProfileToken: currentProfile.token,
       PanTilt: true,
       Zoom: true
     }).then((result) => {
@@ -814,8 +809,9 @@ OnvifDevice.prototype._mediaGetProfiles = function (this: OnvifDeviceState) {
         return;
       }
 
+      // Keep the selection when connecting again: it is shared by all clients.
+      const selectedToken = this.current_profile?.token;
       this.profile_list = [];
-      this.current_profile = null;
 
       profiles.forEach((profileRecord) => {
         const meta = toRecord(profileRecord['$']);
@@ -847,10 +843,8 @@ OnvifDevice.prototype._mediaGetProfiles = function (this: OnvifDeviceState) {
         applyPtzConfiguration(profile, profileRecord['PTZConfiguration']);
 
         this.profile_list.push(profile);
-        if (!this.current_profile) {
-          this.current_profile = profile;
-        }
       });
+      this.current_profile = this.profile_list.find(({ token }) => token === selectedToken) ?? this.profile_list[0];
 
       resolve();
     });

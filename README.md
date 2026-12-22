@@ -49,9 +49,6 @@ Access the webapp from the Signal K Webapps menu by selecting "Signalk-onvif-cam
 - Disconnect
 - Hide/show controls
 
-- If the browser loses its connection while the camera is moving, the plugin
-  stops the camera
-
 ## Security
 
 The plugin follows the security settings of the Signal K server. When security

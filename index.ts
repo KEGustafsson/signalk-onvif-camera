@@ -43,7 +43,6 @@ const { validateDeviceAddress, validatePTZCommand } = require('./lib/utils/valid
   validateDeviceAddress(address: unknown): string;
   validatePTZCommand(params: UnknownRecord): UnknownRecord;
 };
-const { PtzOperators } = require('./lib/ptz-operators') as typeof import('./lib/ptz-operators');
 const { isWsWriteAllowed } = require('./lib/signalk-security') as typeof import('./lib/signalk-security');
 const { openWsEndpoint } = require('./lib/ws-endpoint') as typeof import('./lib/ws-endpoint');
 
@@ -412,7 +411,6 @@ const CAMERA_BASE_PATH = 'sensors.camera';
 // External clients target `${PTZ_PUT_BASE_PATH}.move|stop|home`.
 const PTZ_PUT_BASE_PATH = `${CAMERA_BASE_PATH}.ptz`;
 
-const DEFAULT_PTZ_TIMEOUT_SECONDS = 1;
 
 module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   const plugin: PluginDefinition = {
@@ -458,17 +456,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   let discoveredDevices: DeviceSummaryMap = {};
   let discoveryRetryTimer: TimerHandle | null = null;
   let discoveryPendingConns: WsSocket[] = [];
-  const ptzOperators = new PtzOperators<OnvifDeviceLike, WsSocket>({
-    isConnected: (conn) => conn.readyState === WebSocket.OPEN,
-    stop: (device) => {
-      app.debug(`The client that started a PTZ move is gone, stopping ${device.address}`);
-      device.ptzStop((error) => {
-        if (error) {
-          app.debug(`Failed to stop ${device.address}: ${error.message}`);
-        }
-      });
-    }
-  });
   const mjpegStreams = new Map<string, { abort: () => void }>(); // Track active MJPEG streams
   const MAX_MJPEG_STREAMS = 10;
   let mjpegStreamCounter = 0;
@@ -742,7 +729,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
   plugin.stop = function stop() {
     pluginRunning = false;
-    ptzOperators.releaseAll();
     devices = {};
     deviceNames = {};
     discoveredDevices = {};
@@ -971,23 +957,25 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     return undefined;
   }
 
-  // The Signal K path a WebSocket command needs PUT permission for, or null for
-  // commands that only read. Connecting with the configured credentials is how a
-  // client starts viewing, so it is open to read-only users; replacing them is not.
-  function getWsWritePath(method: WsMethodId, params: UnknownRecord): string | null {
+  // The Signal K paths that allow a WebSocket command. PUT permission for one of
+  // them is enough. Commands that only read have none. Connecting with the
+  // configured credentials is how a client starts viewing, so it is open to
+  // read-only users; replacing them is not.
+  function getWsWritePaths(method: WsMethodId, params: UnknownRecord): string[] {
     switch (method) {
       case 'ptzMove':
-        return `${PTZ_PUT_BASE_PATH}.move`;
+        return [`${PTZ_PUT_BASE_PATH}.move`];
       case 'ptzStop':
-        return `${PTZ_PUT_BASE_PATH}.stop`;
+        // Whoever may move a camera must be able to stop it.
+        return [`${PTZ_PUT_BASE_PATH}.stop`, `${PTZ_PUT_BASE_PATH}.move`];
       case 'ptzHome':
-        return `${PTZ_PUT_BASE_PATH}.home`;
+        return [`${PTZ_PUT_BASE_PATH}.home`];
       case 'changeProfile':
-        return CAMERA_BASE_PATH;
+        return [CAMERA_BASE_PATH];
       case 'connect':
-        return params.user !== undefined || params.pass !== undefined ? CAMERA_BASE_PATH : null;
+        return params.user !== undefined || params.pass !== undefined ? [CAMERA_BASE_PATH] : [];
       default:
-        return null;
+        return [];
     }
   }
 
@@ -1300,7 +1288,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
     const forgetConnection = (): void => {
       discoveryPendingConns = discoveryPendingConns.filter((pendingConn) => pendingConn !== conn);
-      ptzOperators.release(conn);
     };
     conn.on('close', forgetConnection);
     conn.on('error', (error) => {
@@ -1310,8 +1297,8 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   }
 
   function handleWsCommand(conn: WsSocket, request: IncomingMessage, method: WsMethodId, params: UnknownRecord): void {
-    const writePath = getWsWritePath(method, params);
-    if (writePath !== null && !isWsWriteAllowed(app.securityStrategy, request, writePath)) {
+    const writePaths = getWsWritePaths(method, params);
+    if (writePaths.length > 0 && !writePaths.some((path) => isWsWriteAllowed(app.securityStrategy, request, path))) {
       sendWsResponse(conn, { id: method, error: 'Unauthorized' });
       return;
     }
@@ -1455,17 +1442,11 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
     device.setAuth(authUser, authPass);
 
-    // Connecting reads the profiles again, which selects the first one. Keep the
-    // current selection: it is shared, and changing it requires write access.
-    const selectedProfile = device.getCurrentProfile();
     device.init((error, result) => {
       const res: WsResponse<ConnectResult> = { id: 'connect' };
       if (error) {
         res.error = error.message || error.toString();
       } else {
-        if (selectedProfile) {
-          device.changeProfile(selectedProfile.token);
-        }
         // Include additional info in result
         const currentProfile = device.getCurrentProfile();
 
@@ -1817,14 +1798,11 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       });
       return;
     }
-    const timeout = typeof params.timeout === 'number' ? params.timeout : DEFAULT_PTZ_TIMEOUT_SECONDS;
-    const accept = ptzOperators.issue(device, { operator: conn, duration: timeout * 1000 });
     device.ptzMove(params, (error) => {
       const res: WsResponse<boolean> = { id: 'ptzMove' };
       if (error) {
         res.error = error.toString();
       } else {
-        accept();
         res.result = true;
       }
       sendWsResponse(conn, res);
@@ -1859,13 +1837,11 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       });
       return;
     }
-    const accept = ptzOperators.issue(device, { operator: null });
     device.ptzStop((error) => {
       const res: WsResponse<boolean> = { id: 'ptzStop' };
       if (error) {
         res.error = error.toString();
       } else {
-        accept();
         res.result = true;
       }
       sendWsResponse(conn, res);
@@ -1918,13 +1894,11 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       ProfileToken: profile.token,
       Speed: 1
     };
-    const accept = ptzOperators.issue(device, { operator: null });
     ptz.gotoHomePosition(ptzParams, (error, _result) => {
       const res: WsResponse<boolean> = { id: 'ptzHome' };
       if (error) {
         res.error = error.toString();
       } else {
-        accept();
         res.result = true;
       }
       sendWsResponse(conn, res);
@@ -2011,14 +1985,10 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
         callback(readyError || makePutErrorResult('Device not available', 502));
         return;
       }
-      // Once accepted, this caller's command must outlive the connection of the
-      // WebSocket client that moved the camera before.
-      const accept = ptzOperators.issue(device, { operator: null });
       action(device, (actionError) => {
         if (actionError) {
           callback(makePutErrorResult(getErrorMessage(actionError), 502));
         } else {
-          accept();
           callback({ state: 'COMPLETED', statusCode: 200 });
         }
       });

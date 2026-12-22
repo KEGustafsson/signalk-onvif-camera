@@ -407,6 +407,9 @@ import {
     // Reconnecting continues in the background, so logging in from another tab
     // is enough to bring this page back to life.
     private async promptForLoginIfRequired(): Promise<void> {
+      if (this._loginPromptShown) {
+        return;
+      }
       const openedConnections = this._openedConnections;
       const loginRequired = await fetchLoginRequired();
       // The answer is outdated if a connection has succeeded in the meantime.
