@@ -2,7 +2,8 @@
  * Serves a sequence of camera images as an MJPEG stream.
  */
 
-import type { HttpResponseLike, SnapshotResponse } from './types';
+import type { Frame } from './frame-broker';
+import type { HttpResponseLike } from './types';
 
 const { getServerTime } = require('./server-clock') as typeof import('./server-clock');
 
@@ -10,7 +11,7 @@ export interface MjpegStreamOptions {
   /** Milliseconds between images. */
   interval: number;
   /** Gets the next image, or returns null when there will be no more. */
-  getFrame(): Promise<SnapshotResponse> | null;
+  getFrame(): Promise<Frame> | null;
   onEnd(): void;
   /** Milliseconds without the viewer taking an image before giving up. */
   stallTimeout?: number;
@@ -20,13 +21,15 @@ export interface MjpegStream {
   abort(): void;
 }
 
+/** Tells clients how old an image is; see getServerTime(). */
+export const CAPTURE_TIME_HEADER = 'X-Captured-At';
 const BOUNDARY = 'mjpegboundary';
 const DEFAULT_STALL_TIMEOUT_MS = 30000;
 const MAX_RETRY_DELAY_MS = 5000;
 const KEEP_ALIVE_DELAY_MS = 30000;
 
 export function startMjpegStream(res: HttpResponseLike, options: MjpegStreamOptions): MjpegStream {
-  const stallTimeout = options.stallTimeout ?? DEFAULT_STALL_TIMEOUT_MS;
+  const stallTimeout = options.stallTimeout ?? DEFAULT_STALL_TIMEOUT_MS + 2 * options.interval;
   let isActive = true;
   let wake: (() => void) | null = null;
 
@@ -85,7 +88,7 @@ export function startMjpegStream(res: HttpResponseLike, options: MjpegStreamOpti
           return;
         }
         failures = 0;
-        res.write(`Content-Type: ${frame.headers['content-type'] ?? 'image/jpeg'}\r\nContent-Length: ${frame.body.length}\r\n\r\n`);
+        res.write(`Content-Type: ${frame.headers['content-type'] ?? 'image/jpeg'}\r\nContent-Length: ${frame.body.length}\r\n${CAPTURE_TIME_HEADER}: ${frame.capturedAt}\r\n\r\n`);
         res.write(frame.body);
         // Browsers show an image once they see the boundary that ends it, so send
         // it right away rather than together with the next image.

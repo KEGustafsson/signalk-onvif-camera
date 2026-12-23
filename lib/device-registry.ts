@@ -9,13 +9,13 @@ import type { DeviceInformation, OnvifDeviceLike, OnvifDiscoveryDevice } from '.
 const { isNoResponse, isUnauthorized } = require('./modules/http-client') as typeof import('./modules/http-client');
 const { PtzChannel } = require('./ptz-channel') as typeof import('./ptz-channel');
 const { getServerTime } = require('./server-clock') as typeof import('./server-clock');
-const { createNickname, findCameraConfig, getEffectivePort, getNamedPort, isConfiguredEndpoint, normalizeAddressKey, parseHttpUrl } = require('./camera-config') as typeof import('./camera-config');
+const { createNickname, findCameraConfig, getEffectivePort, getNamedPort, isConfiguredEndpoint, normalizeAddressKey, parseCameraAddress, parseHttpUrl } = require('./camera-config') as typeof import('./camera-config');
 
 export interface Camera {
   /** What clients use to refer to the camera: its host, plus the port if needed. */
   readonly address: string;
-  readonly nickname: string;
-  readonly config: CameraConfig | undefined;
+  nickname: string;
+  config: CameraConfig | undefined;
   name: string;
   /** Replaced when the camera is connected again, so do not hold on to it. */
   device: OnvifDeviceLike;
@@ -23,6 +23,8 @@ export interface Camera {
   /** Commands for moving the camera go through here, not to the device. */
   readonly ptz: import('./ptz-channel').PtzChannel;
 }
+
+export type CameraStatus = 'idle' | 'connecting' | 'connected' | 'unauthorized' | 'unreachable';
 
 interface ConnectionAttempt {
   credentials: Credentials;
@@ -32,6 +34,8 @@ interface ConnectionAttempt {
 }
 
 interface CameraState extends Camera {
+  /** The name the camera has announced. */
+  discoveredName: string | null;
   urn: string | null;
   xaddr: string;
   /** Whether a camera has been found at exactly this address. */
@@ -65,6 +69,8 @@ export interface DeviceRegistryOptions {
   defaultCredentials: Credentials;
   /** Called whenever a camera has been connected, no matter by whom. */
   onConnected?(camera: Camera, information: DeviceInformation | null): void;
+  /** Called when anything about the known cameras has changed. */
+  onChange?(): void;
   /** Called when a connected camera has not responded for a while. */
   onConnectionLost?(camera: Camera): void;
   log(message: string): void;
@@ -105,14 +111,62 @@ export class DeviceRegistry {
   private readonly configs: CameraConfig[] = [];
 
   constructor(private readonly options: DeviceRegistryOptions) {
-    options.configs.forEach((config) => {
-      if (this.findByEndpoint(config.xaddr)) {
-        options.log(`Camera List has multiple entries for '${config.host}'; only the first is used`);
-        return;
-      }
-      this.configs.push(config);
-      this.add(config.xaddr, { name: null, urn: null, config, keepAddress: true });
+    options.configs.forEach((config) => this.addConfigured(config));
+  }
+
+  /** Applies a changed Camera List without affecting cameras that stay the same. */
+  public reconfigure(configs: CameraConfig[]): void {
+    const cameras = Array.from(this.cameras.values());
+    const previous = new Map(cameras.map((camera) => [camera, camera.config]));
+    this.configs.length = 0;
+    cameras.forEach((camera) => {
+      camera.config = undefined;
     });
+    configs.forEach((config) => {
+      const camera = cameras.find((candidate) => {
+        const old = previous.get(candidate);
+        return candidate.config === undefined && (isConfiguredEndpoint(config, candidate.xaddr) || (old && isConfiguredEndpoint(config, old.xaddr)));
+      });
+      if (camera) {
+        camera.config = config;
+        this.configs.push(config);
+      } else {
+        this.addConfigured(config);
+      }
+    });
+    const nicknames = new Set(this.configs.map(({ nickname }) => nickname));
+    cameras.forEach((camera) => {
+      const old = previous.get(camera);
+      camera.name = this.getName(camera);
+      camera.nickname = camera.config?.nickname ?? createNickname(camera.address, camera.address, nicknames);
+      const credentials = this.getConfiguredCredentials(camera);
+      if (!isSameCredentials(credentials, camera.credentials)) {
+        camera.credentials = credentials;
+        // Attempts that are going on use the previous ones.
+        camera.currentEntry = ++camera.entryCount;
+        camera.lastFailure = null;
+        camera.rejections = 0;
+      }
+      // An entry that was the only reason to know the camera is gone with it.
+      if (old && !camera.config && camera.urn === null) {
+        this.cameras.delete(camera.address);
+      }
+    });
+    this.options.onChange?.();
+  }
+
+  public getStatus(target: Camera): { status: CameraStatus; message: string | null } {
+    const { isConnected, lastFailure, pending } = target as CameraState;
+    if (isConnected) {
+      return { status: 'connected', message: null };
+    }
+    if (pending) {
+      return { status: 'connecting', message: null };
+    }
+    if (lastFailure) {
+      return { status: isUnauthorized(lastFailure.error) ? 'unauthorized' : 'unreachable', message: lastFailure.error.message };
+    }
+    return { status: 'idle', message: null };
   }
 
   public list(): Camera[] {
@@ -166,8 +220,9 @@ export class DeviceRegistry {
         if (!known) {
           added.push(camera);
         }
-        if (device.name && !camera.config?.name) {
-          camera.name = decodeName(device.name);
+        if (device.name) {
+          camera.discoveredName = decodeName(device.name);
+          camera.name = this.getName(camera);
         }
         camera.urn = device.urn || camera.urn;
         if (!elsewhere.has(camera)) {
@@ -189,6 +244,7 @@ export class DeviceRegistry {
         this.cameras.delete(camera.address);
       }
     });
+    this.options.onChange?.();
     return added;
   }
 
@@ -256,10 +312,46 @@ export class DeviceRegistry {
       if (camera.pending?.promise === promise) {
         camera.pending = null;
       }
+      this.options.onChange?.();
     });
     const attempt: ConnectionAttempt = { credentials, entry, promise };
     camera.pending = attempt;
+    this.options.onChange?.();
     return promise;
+  }
+
+  /**
+   * Finds the camera that an address refers to exactly, and how to write that
+   * address in the Camera List, where it must include the port.
+   */
+  public findForSetup(address: string): { camera: Camera; configAddress: string } | undefined {
+    const endpoint = parseCameraAddress(address);
+    const camera = this.cameras.get(address) ?? (endpoint && this.findByEndpoint(endpoint.xaddr));
+    if (!camera) {
+      return undefined;
+    }
+    const { host, protocol, pathname } = new URL(camera.xaddr);
+    const isUsual = protocol === 'http:' && pathname === new URL((parseCameraAddress(host) as { xaddr: string }).xaddr).pathname;
+    return { camera, configAddress: camera.config?.address ?? (isUsual ? host : camera.xaddr) };
+  }
+
+  /** Checks that a camera can be connected with an address and credentials. */
+  public async test(address: string, credentials: Partial<Credentials>): Promise<void> {
+    const endpoint = parseCameraAddress(address);
+    if (!endpoint) {
+      throw new Error('Invalid camera address');
+    }
+    const known = this.findForSetup(address)?.camera as CameraState | undefined;
+    const defaults = known && credentials.user !== '' ? this.getConfiguredCredentials(known) : this.options.defaultCredentials;
+    // An empty user name asks for the defaults of the plugin.
+    const { user, pass } = credentials.user
+      ? { user: credentials.user, pass: credentials.pass ?? '' }
+      : { user: defaults.user, pass: credentials.pass || defaults.pass };
+    const device = this.createDevice(known ?? { xaddr: endpoint.xaddr, keepAddress: true });
+    device.setAuth(user, pass);
+    await new Promise<void>((resolve, reject) => {
+      device.init((error) => (error ? reject(error) : resolve()));
+    });
   }
 
   /** Fills in what is missing from credentials entered by a client. */
@@ -322,8 +414,23 @@ export class DeviceRegistry {
         this.options.log(`Failed to connect to ${camera.address} again: ${cause.message}`);
         camera.isConnected = false;
         this.options.onConnectionLost?.(camera);
+        this.options.onChange?.();
       });
     }
+  }
+
+  /**
+   * Tries cameras again that have rejected the password some time ago. It may have
+   * been corrected in the camera.
+   */
+  public retryRejected(): void {
+    this.cameras.forEach((camera) => {
+      const { isConnected, lastFailure, pending } = camera;
+      if (!isConnected && !pending && lastFailure && isUnauthorized(lastFailure.error)) {
+        // Does nothing until enough time has passed.
+        this.ensureConnected(camera).catch(() => undefined);
+      }
+    });
   }
 
   /** Whether a camera is still in use, rather than forgotten or listed anew. */
@@ -340,6 +447,19 @@ export class DeviceRegistry {
   // credentials.
   private getConfiguredCredentials({ config, xaddr }: Pick<CameraState, 'config' | 'xaddr'>): Credentials {
     return (config ?? findCameraConfig(this.configs, xaddr))?.credentials ?? this.options.defaultCredentials;
+  }
+
+  private getName({ address, config, discoveredName }: Pick<CameraState, 'address' | 'config' | 'discoveredName'>): string {
+    return config?.name ?? (discoveredName || address);
+  }
+
+  private addConfigured(config: CameraConfig): void {
+    if (this.findByEndpoint(config.xaddr)) {
+      this.options.log(`Camera List has multiple entries for '${config.host}'; only the first is used`);
+      return;
+    }
+    this.configs.push(config);
+    this.add(config.xaddr, { name: null, urn: null, config, keepAddress: true });
   }
 
   private createDevice({ xaddr, keepAddress }: Pick<CameraState, 'xaddr' | 'keepAddress'>): OnvifDeviceLike {
@@ -445,7 +565,8 @@ export class DeviceRegistry {
       address,
       nickname: config?.nickname ?? createNickname(address, address, new Set(this.list().map(({ nickname }) => nickname))),
       config,
-      name: config?.name ?? (name ? decodeName(name) : address),
+      name: this.getName({ address, config, discoveredName: name && decodeName(name) }),
+      discoveredName: name && decodeName(name),
       device,
       isConnected: false,
       urn,

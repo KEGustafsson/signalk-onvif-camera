@@ -151,10 +151,19 @@ export interface OnvifSoapLike {
   isInvalidCredential(value: unknown): string;
 }
 
+export interface PtzPreset {
+  token: string;
+  name: string;
+}
+
 export interface PtzService {
   continuousMove(params: UnknownRecord): Promise<SoapCommandResult>;
   stop(params: UnknownRecord): Promise<SoapCommandResult>;
   gotoHomePosition(params: UnknownRecord): Promise<SoapCommandResult>;
+  getPresets(params: UnknownRecord): Promise<SoapCommandResult>;
+  gotoPreset(params: UnknownRecord): Promise<SoapCommandResult>;
+  setPreset(params: UnknownRecord): Promise<SoapCommandResult>;
+  removePreset(params: UnknownRecord): Promise<SoapCommandResult>;
   setAuth(user?: string, pass?: string): void;
 }
 
@@ -191,6 +200,10 @@ export interface OnvifDeviceLike {
   ptzStop(callback: NodeStyleCallback<SoapCommandResult>, profileToken?: string): void;
   /** Moves to the home position, at the camera's default speed unless given. */
   ptzHome(speed: number | undefined, callback: VoidCallback): void;
+  getPtzPresets(): Promise<PtzPreset[]>;
+  gotoPtzPreset(token: string): Promise<void>;
+  savePtzPreset(name: string): Promise<void>;
+  removePtzPreset(token: string): Promise<void>;
   getCurrentProfile(): ProfileInfo | null;
   getProfileList(): ProfileInfo[];
   getInformation(): DeviceInformation | null;

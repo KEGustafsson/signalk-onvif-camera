@@ -3,8 +3,8 @@
  */
 
 import type { Camera, DeviceRegistry } from './device-registry';
-import type { FrameBroker, ProfileSelection } from './frame-broker';
-import type { SnapshotResponse, UnknownRecord } from './types';
+import type { Frame, FrameBroker, ProfileSelection } from './frame-broker';
+import type { UnknownRecord } from './types';
 
 export interface CameraService {
   readonly registry: DeviceRegistry;
@@ -34,7 +34,7 @@ export function getProfileSelection(params: UnknownRecord): ProfileSelection {
 }
 
 /** Fetches the current image of a camera, connecting to it first if needed. */
-export async function getSnapshot({ registry, frames }: CameraService, camera: Camera, profile: ProfileSelection): Promise<SnapshotResponse> {
+export async function getSnapshot({ registry, frames }: CameraService, camera: Camera, profile: ProfileSelection): Promise<Frame> {
   await registry.ensureConnected(camera);
   if (profile !== undefined && !camera.device.getProfile(profile)) {
     throw new ClientError(`Profile not found: ${profile}`, 404);

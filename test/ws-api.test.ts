@@ -70,6 +70,12 @@ describe('WebSocket API', () => {
       });
     });
 
+    test('is not needed to list the cameras that are known already', async () => {
+      await setUp();
+      await expect(client.request('getCameras')).resolves.toEqual({ id: 'getCameras', result: { '127.0.0.1': { address: '127.0.0.1', name: 'Bow' } } });
+      expect(harness.probe).not.toHaveBeenCalled();
+    });
+
     test('reports a failed search', async () => {
       await setUp();
       harness.probe.mockRejectedValue(new Error('No network'));
@@ -87,6 +93,8 @@ describe('WebSocket API', () => {
           Manufacturer: 'Fake',
           Model: 'Camera',
           hasPtz: true,
+          canControl: true,
+          snapshotInterval: 100,
           streams: { udp: expect.any(String), http: expect.any(String), rtsp: 'rtsp://127.0.0.1:554/main' },
           mjpegUrl: '/plugins/signalk-onvif-camera/mjpeg?address=127.0.0.1',
           snapshotUrl: '/plugins/signalk-onvif-camera/snapshot?address=127.0.0.1'
@@ -129,6 +137,33 @@ describe('WebSocket API', () => {
     const result = `data:image/jpeg;base64,${JPEG_FRAME.toString('base64')}`;
     await expect(client.request('fetchSnapshot', { address: ADDRESS, requestId: '1' })).resolves.toEqual({ id: 'fetchSnapshot', requestId: '1', result });
     await expect(client.request('fetchSnapshot', { address: ADDRESS, profile: 'nope' })).resolves.toHaveProperty('error', 'Profile not found: nope');
+  });
+
+  test('tells when an image was taken, in a time that clients can ask for', async () => {
+    await setUp();
+    const before = (await client.request('getTime')).result as number;
+    const { result } = await client.request('fetchSnapshot', { address: ADDRESS, withTime: true });
+    const after = (await client.request('getTime')).result as number;
+    expect(result).toEqual({ image: expect.stringMatching(/^data:image\/jpeg;base64,/), capturedAt: expect.any(Number) });
+    const { capturedAt } = result as { capturedAt: number };
+    expect(capturedAt).toBeGreaterThanOrEqual(before);
+    expect(capturedAt).toBeLessThanOrEqual(after);
+  });
+
+  test('loads the images of several cameras at the same time', async () => {
+    const waiting: Array<() => void> = [];
+    await setUp({ onSnapshot: (_request, response) => waiting.push(() => response.writeHead(200).end(JPEG_FRAME)) });
+    const second = await new FakeCamera().start();
+    harness.discover([{ xaddrs: [camera.xaddr] }, { xaddrs: [second.xaddr] }]);
+    await client.request('startDiscovery');
+    const slow = client.request('fetchSnapshot', { address: ADDRESS }, { requestId: 'slow' });
+    const addresses = Object.keys((await client.request('getCameras')).result as object);
+    const other = addresses.find((address) => address !== ADDRESS);
+    await waitFor(() => waiting.length === 1);
+    client.send(JSON.stringify({ method: 'fetchSnapshot', params: { address: other }, requestId: 'quick' }));
+    await expect(slow).resolves.toMatchObject({ requestId: 'quick', result: expect.any(String) });
+    waiting[0]();
+    await second.stop();
   });
 
   test('does not queue images for a client that does not read them', async () => {

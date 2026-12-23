@@ -2,177 +2,197 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>ONVIF Network Camera Manager</title>
-    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="icon" type="image/x-icon" href="favicon.ico" />
+    <title>Cameras</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0f12" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="icon" type="image/x-icon" href="./favicon.ico" />
+    <link rel="apple-touch-icon" href="./icons/icon-72x72.png" />
     <link href="style.css" rel="stylesheet" />
     <script type="module" src="./index.ts"></script>
   </head>
   <body>
-    <div class="container theme-showcase" role="main" id="main-wrapper">
-      <form class="form-horizontal" id="connect-form">
-        <div class="form-group">
-          <label for="device" class="col-sm-2 control-label">Device</label>
-          <div class="col-sm-10">
-            <select class="form-control" id="device" name="device" disabled>
-              <option>now searching...</option>
-            </select>
-          </div>
-        </div>
+    <svg xmlns="http://www.w3.org/2000/svg" hidden>
+      <symbol id="icon-back" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="7" height="6" rx="1" /><rect x="13.5" y="4.5" width="7" height="6" rx="1" /><rect x="3.5" y="13.5" width="7" height="6" rx="1" /><rect x="13.5" y="13.5" width="7" height="6" rx="1" /></symbol>
+      <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6" /></symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="2" /><path d="M15.5 8.5v-3a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3" /></symbol>
+      <symbol id="icon-expand" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" /></symbol>
+      <symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="3" /></symbol>
+      <symbol id="icon-home" viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5M6 9.5V20h4.5v-5.5h3V20H18V9.5" /></symbol>
+      <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2" /><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" /></symbol>
+      <symbol id="icon-minus" viewBox="0 0 24 24"><path d="M5 12h14" /></symbol>
+      <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z" /></symbol>
+      <symbol id="icon-more" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></symbol>
+      <symbol id="icon-move" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9.5 5.5 12 3l2.5 2.5M9.5 18.5 12 21l2.5-2.5M5.5 9.5 3 12l2.5 2.5M18.5 9.5 21 12l-2.5 2.5" /></symbol>
+      <symbol id="icon-picture" viewBox="0 0 24 24"><path d="M12 4v11M7.5 11 12 15.5 16.5 11M4.5 19.5h15" /></symbol>
+      <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11.5a7 7 0 0 0-14 0C5 14.8 12 21 12 21Z" /><circle cx="12" cy="9.5" r="2.5" /></symbol>
+      <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+      <symbol id="icon-search" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L20 9.5M20 4.5v5h-5" /></symbol>
+      <symbol id="icon-shrink" viewBox="0 0 24 24"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5" /></symbol>
+      <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3 7 7M17 17l1.7 1.7M5.3 18.7 7 17M17 7l1.7-1.7" /></symbol>
+      <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5" /></symbol>
+    </svg>
 
-        <button type="button" class="form-control btn btn-primary" name="connect" disabled>
-          Connect
-        </button>
+    <main id="wall">
+      <header class="bar">
+        <h1>Cameras</h1>
+        <button type="button" class="icon-button" id="search" data-action="search" title="Search for cameras" aria-label="Search for cameras"><svg class="icon"><use href="#icon-search" /></svg></button>
+        <button type="button" class="icon-button" data-action="add" title="Add a camera" aria-label="Add a camera" hidden><svg class="icon"><use href="#icon-plus" /></svg></button>
+        <button type="button" class="icon-button" data-action="color-mode" title="Night colors" aria-label="Night colors"><svg class="icon"><use href="#icon-moon" /></svg></button>
+        <button type="button" class="icon-button" data-action="fullscreen" title="Full screen" aria-label="Full screen"><svg class="icon"><use href="#icon-expand" /></svg></button>
+      </header>
+      <p id="banner" role="status" hidden></p>
+      <div id="tiles"></div>
+      <section id="empty" role="status">
+        <div class="radar" aria-hidden="true"></div>
+        <h2>Connecting to Signal K…</h2>
+        <p></p>
+        <a id="login" class="button primary" href="/admin/#/login" hidden>Log in to Signal K</a>
+        <div id="empty-actions" hidden>
+          <button type="button" class="button primary" data-action="search">Search again</button>
+          <button type="button" class="button" data-action="add" hidden>Add by address</button>
+        </div>
+      </section>
+    </main>
+
+    <section id="live" aria-label="Live picture" tabindex="-1" hidden>
+      <div id="stage">
+        <img id="picture" alt="Live camera picture" draggable="false" />
+        <div id="joystick" hidden><span></span></div>
+        <div id="problem" role="status" hidden></div>
+        <p id="hint" hidden></p>
+        <span id="magnification" aria-hidden="true"></span>
+      </div>
+
+      <header class="bar chrome">
+        <button type="button" class="icon-button" data-action="back" title="All cameras" aria-label="All cameras"><svg class="icon"><use href="#icon-back" /></svg></button>
+        <div class="switcher">
+          <button type="button" class="icon-button" data-action="previous" title="Previous camera" aria-label="Previous camera"><svg class="icon left"><use href="#icon-chevron" /></svg></button>
+          <h1 id="live-name"></h1>
+          <button type="button" class="icon-button" data-action="next" title="Next camera" aria-label="Next camera"><svg class="icon right"><use href="#icon-chevron" /></svg></button>
+        </div>
+        <span class="spacer"></span>
+        <div class="tools">
+          <button type="button" class="icon-button" data-action="save-picture" title="Save picture" aria-label="Save picture"><svg class="icon"><use href="#icon-picture" /></svg></button>
+          <button type="button" class="icon-button" data-action="color-mode" title="Night colors" aria-label="Night colors"><svg class="icon"><use href="#icon-moon" /></svg></button>
+          <button type="button" class="icon-button" data-action="fullscreen" title="Full screen" aria-label="Full screen"><svg class="icon"><use href="#icon-expand" /></svg></button>
+        </div>
+        <button type="button" class="icon-button" data-action="details" title="Details and settings" aria-label="Details and settings"><svg class="icon"><use href="#icon-more" /></svg></button>
+      </header>
+      <span id="live-badge" class="badge"></span>
+      <p id="offline" role="status" hidden>Reconnecting to the server…</p>
+      <p id="announcement" class="visually-hidden" role="status"></p>
+
+      <div class="controls">
+        <nav id="presets" class="chrome" aria-label="Saved positions"></nav>
+        <div id="pad" class="chrome" role="group" aria-label="Move the camera: press and hold">
+          <svg class="icon up"><use href="#icon-chevron" /></svg>
+          <svg class="icon right"><use href="#icon-chevron" /></svg>
+          <svg class="icon down"><use href="#icon-chevron" /></svg>
+          <svg class="icon left"><use href="#icon-chevron" /></svg>
+          <span></span>
+        </div>
+        <div class="zoom chrome" role="group" aria-label="Zoom">
+          <button type="button" class="icon-button" id="zoom-in" title="Zoom in: press and hold" aria-label="Zoom in"><svg class="icon"><use href="#icon-plus" /></svg></button>
+          <button type="button" class="icon-button" id="zoom-out" title="Zoom out: press and hold" aria-label="Zoom out"><svg class="icon"><use href="#icon-minus" /></svg></button>
+          <button type="button" class="icon-button" id="home" title="Home position" aria-label="Home position"><svg class="icon"><use href="#icon-home" /></svg></button>
+        </div>
+      </div>
+    </section>
+
+    <p id="notice" role="alert" hidden></p>
+
+    <dialog id="camera-dialog" aria-labelledby="camera-dialog-title">
+      <form method="dialog" autocomplete="off">
+        <h2 id="camera-dialog-title">Add a camera</h2>
+        <p class="intro"></p>
+        <label>Address
+          <input type="text" name="address" required autocapitalize="off" spellcheck="false" placeholder="192.168.1.5 or camera.local" />
+        </label>
+        <label>Name
+          <input type="text" name="name" placeholder="For example Bow or Engine room" />
+        </label>
+        <label>User name
+          <input type="text" name="user" placeholder="Default of the plugin" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </label>
+        <label>Password
+          <span class="with-button">
+            <input type="password" name="pass" autocomplete="new-password" />
+            <button type="button" class="icon-button" name="reveal" title="Show password" aria-label="Show password"><svg class="icon"><use href="#icon-eye" /></svg></button>
+          </span>
+        </label>
+        <p class="error" role="alert" hidden></p>
+        <footer>
+          <button type="button" class="button danger" name="remove" hidden>Remove</button>
+          <span class="spacer"></span>
+          <button type="button" class="button" data-close>Cancel</button>
+          <button type="button" class="button" name="force" hidden>Save anyway</button>
+          <button type="submit" class="button primary">Save</button>
+        </footer>
       </form>
+    </dialog>
 
-      <div id="connected-device">
-        <button type="button" class="btn btn-default btn-sm hide-controls-btn" title="Hide/Show Controls">
-          <span class="glyphicon glyphicon-eye-open"></span>
-        </button>
-        <button type="button" class="btn btn-default btn-sm hide-controls-btn-2 ptz-goto-home">
-          <span class="glyphicon glyphicon-home"></span>
-        </button>
-
-        <p><img class="snapshot" src="" /></p>
-        <div class="device-info-box">
-          <span class="name"></span> (<span class="address"></span>)
-          <div class="stream-controls">
-            <div class="btn-group btn-group-sm stream-mode-btns" data-toggle="buttons">
-              <label class="btn btn-default active" title="Snapshot mode (lower bandwidth)">
-                <input type="radio" name="stream-mode" value="snapshot" checked /> Snapshot
-              </label>
-              <label class="btn btn-default" title="MJPEG stream (smoother video)">
-                <input type="radio" name="stream-mode" value="mjpeg" /> MJPEG
-              </label>
-            </div>
-            <button type="button" class="btn btn-default btn-sm show-streams-btn" title="Show Stream URLs">
-              <span class="glyphicon glyphicon-link"></span>
-            </button>
-          </div>
-        </div>
-
-        <div class="ptz-ctl-box">
-          <div class="ptz-pad-box">
-            <button type="button" class="ptz-goto-home">
-              <span class="glyphicon glyphicon-home"></span>
-            </button>
-            <span class="left glyphicon glyphicon-menu-left"></span>
-            <span class="right glyphicon glyphicon-menu-right"></span>
-            <span class="up glyphicon glyphicon-menu-up"></span>
-            <span class="down glyphicon glyphicon-menu-down"></span>
-          </div>
-        </div>
-
-        <div class="ptz-spd-ctl-box">
-          <span class="label">PTZ speed for keyboard</span>
-          <div class="btn-group btn-group-sm" data-toggle="buttons">
-            <label class="btn btn-default"><input type="radio" name="ptz-speed" value="0.5" /> slow</label>
-            <label class="btn btn-default"><input type="radio" name="ptz-speed" value="0.75" /> medium</label>
-            <label class="btn btn-default active"><input type="radio" name="ptz-speed" value="1.0" checked /> fast</label>
-          </div>
-        </div>
-
-        <div class="ptz-zom-ctl-box btn-group btn-group-lg" role="group" aria-label="Zoom">
-          <button type="button" class="ptz-zom ptz-zom-ot btn btn-default">
-            <span class="glyphicon glyphicon-zoom-out"></span>
-          </button>
-          <button type="button" class="ptz-zom ptz-zom-in btn btn-default">
-            <span class="glyphicon glyphicon-zoom-in"></span>
-          </button>
-        </div>
-
-        <div class="disconnect-box">
-          <button type="button" class="form-control btn btn-default" name="disconnect">
-            Disconnect
-          </button>
-        </div>
+    <dialog id="details-dialog" aria-labelledby="details-dialog-title">
+      <div class="content">
+        <h2 id="details-dialog-title"></h2>
+        <p class="intro"></p>
+        <label class="quality">Picture size, for you only
+          <select name="quality"></select>
+        </label>
+        <details>
+          <summary>Links for other apps</summary>
+          <label>Video for VLC and recorders (RTSP)
+            <span class="with-button"><input type="text" data-url="rtsp" readonly /><button type="button" class="icon-button copy" title="Copy" aria-label="Copy RTSP address"><svg class="icon"><use href="#icon-copy" /></svg></button></span>
+          </label>
+          <label>Video for web pages (MJPEG)
+            <span class="with-button"><input type="text" data-url="mjpeg" readonly /><button type="button" class="icon-button copy" title="Copy" aria-label="Copy MJPEG address"><svg class="icon"><use href="#icon-copy" /></svg></button></span>
+          </label>
+          <label>Single picture
+            <span class="with-button"><input type="text" data-url="snapshot" readonly /><button type="button" class="icon-button copy" title="Copy" aria-label="Copy picture address"><svg class="icon"><use href="#icon-copy" /></svg></button></span>
+          </label>
+          <label>This view without controls, for dashboards
+            <span class="with-button"><input type="text" data-url="embed" readonly /><button type="button" class="icon-button copy" title="Copy" aria-label="Copy dashboard address"><svg class="icon"><use href="#icon-copy" /></svg></button></span>
+          </label>
+        </details>
+        <details class="keyboard">
+          <summary>Keyboard shortcuts</summary>
+          <dl>
+            <div><dt>Arrow keys</dt><dd>Move, with Shift slowly</dd></div>
+            <div><dt>+ and −</dt><dd>Zoom</dd></div>
+            <div><dt>H</dt><dd>Home position</dd></div>
+            <div><dt>1 to 9</dt><dd>Open a camera</dd></div>
+            <div><dt>Page up, Page down</dt><dd>Previous or next camera</dd></div>
+            <div><dt>F</dt><dd>Full screen</dd></div>
+            <div><dt>N</dt><dd>Night colors</dd></div>
+            <div><dt>Esc</dt><dd>All cameras</dd></div>
+          </dl>
+        </details>
+        <footer>
+          <button type="button" class="button" name="edit">Camera settings</button>
+          <span class="spacer"></span>
+          <button type="button" class="button primary" data-close>Done</button>
+        </footer>
       </div>
-    </div>
+    </dialog>
 
-    <div class="modal fade" tabindex="-1" role="dialog" id="message-modal">
-      <div class="modal-dialog" role="document">
-        <div class="modal-content">
-          <div class="modal-header">
-            <button type="button" class="close" data-dismiss="modal" aria-label="Close">
-              <span aria-hidden="true">&times;</span>
-            </button>
-            <h4 class="modal-title"></h4>
-          </div>
-          <div class="modal-body">
-            <p class="modal-message"></p>
-            <p><a class="login-link" href="/admin/#/login" hidden>Log in to Signal K</a></p>
-          </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="modal fade" tabindex="-1" role="dialog" id="streams-modal">
-      <div class="modal-dialog modal-lg" role="document">
-        <div class="modal-content">
-          <div class="modal-header">
-            <button type="button" class="close" data-dismiss="modal" aria-label="Close">
-              <span aria-hidden="true">&times;</span>
-            </button>
-            <h4 class="modal-title">Stream URLs</h4>
-          </div>
-          <div class="modal-body">
-            <p class="text-muted">Use these URLs in VLC, ffmpeg, or other media players:</p>
-            <div class="stream-urls-list">
-              <div class="form-group">
-                <label>RTSP Stream:</label>
-                <div class="input-group">
-                  <input type="text" class="form-control stream-url-rtsp" readonly />
-                  <span class="input-group-btn">
-                    <button class="btn btn-default copy-url-btn" type="button" data-target=".stream-url-rtsp">
-                      <span class="glyphicon glyphicon-copy"></span>
-                    </button>
-                  </span>
-                </div>
-              </div>
-              <div class="form-group">
-                <label>MJPEG Stream (Browser):</label>
-                <div class="input-group">
-                  <input type="text" class="form-control stream-url-mjpeg" readonly />
-                  <span class="input-group-btn">
-                    <button class="btn btn-default copy-url-btn" type="button" data-target=".stream-url-mjpeg">
-                      <span class="glyphicon glyphicon-copy"></span>
-                    </button>
-                  </span>
-                </div>
-              </div>
-              <div class="form-group">
-                <label>Snapshot URL:</label>
-                <div class="input-group">
-                  <input type="text" class="form-control stream-url-snapshot" readonly />
-                  <span class="input-group-btn">
-                    <button class="btn btn-default copy-url-btn" type="button" data-target=".stream-url-snapshot">
-                      <span class="glyphicon glyphicon-copy"></span>
-                    </button>
-                  </span>
-                </div>
-              </div>
-              <div class="form-group">
-                <label>HTTP Stream:</label>
-                <div class="input-group">
-                  <input type="text" class="form-control stream-url-http" readonly />
-                  <span class="input-group-btn">
-                    <button class="btn btn-default copy-url-btn" type="button" data-target=".stream-url-http">
-                      <span class="glyphicon glyphicon-copy"></span>
-                    </button>
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <dialog id="positions-dialog" aria-labelledby="positions-dialog-title">
+      <form method="dialog">
+        <h2 id="positions-dialog-title">Saved positions</h2>
+        <ul></ul>
+        <label>Save where the camera points now
+          <span class="with-button">
+            <input type="text" name="preset" required maxlength="64" placeholder="For example Dock lines" />
+            <button type="submit" class="button">Save</button>
+          </span>
+        </label>
+        <p class="error" role="alert" hidden></p>
+        <footer>
+          <span class="spacer"></span>
+          <button type="button" class="button primary" data-close>Done</button>
+        </footer>
+      </form>
+    </dialog>
   </body>
 </html>

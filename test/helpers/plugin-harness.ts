@@ -106,7 +106,7 @@ export class PluginHarness {
     return fetch(`http://127.0.0.1:${this.port}/plugins/signalk-onvif-camera${path}?${new URLSearchParams(query)}`, init);
   }
 
-  public put(command: 'move' | 'stop' | 'home', value: unknown): Promise<PutResult> {
+  public put(command: 'move' | 'stop' | 'home' | 'preset', value: unknown): Promise<PutResult> {
     const path = `sensors.camera.ptz.${command}`;
     const handler = this.putHandlers.get(path);
     if (!handler) {

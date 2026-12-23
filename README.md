@@ -17,7 +17,8 @@ npm install signalk-onvif-camera
 - Enter ONVIF profile username and password
 - Cameras on the server's networks are found automatically. Add a camera to the
   Camera List to give it a name or its own username and password, or when it
-  cannot be found automatically, for example over a VPN or from a container
+  cannot be found automatically, for example over a VPN or from a container.
+  All this can be done in the [webapp](#webapp), too
 - A camera address can be an IP address, a host name or the URL of the ONVIF
   service, with a port if needed: `192.168.1.50`, `camera.local:8080` or
   `http://192.168.1.50:8000/onvif/device_service`. Without a port, the plugin
@@ -38,46 +39,82 @@ Example of HikVision IP camera ONVIF configuration:
 
 Access the webapp from the Signal K Webapps menu by selecting "Signalk-onvif-camera".
 
-## Camera Service
+### All cameras at a glance
 
-![service](doc/service.jpg)
+![All cameras at a glance](doc/wall.jpg)
 
-- ONVIF cameras are discovered on the local networks of the server
-- Select a device from the dropdown menu
-- Press "Connect" to connect to the camera
+The webapp opens with live pictures of all cameras. Select one to see it large.
+With a single camera, that is what opens right away.
 
-## Camera Controls
+Every picture tells how current it is: "Live", its age when it is more than a few
+seconds old, or "No picture" when the camera has stopped responding. The age
+counts from when the picture was taken, so a slow connection shows, too. A frozen
+picture can therefore never pass for a live one.
 
-![inuse](doc/inuse.jpg)
+Administrators can add cameras, enter missing passwords, and rename or remove
+cameras without leaving the webapp. These changes are stored in the plugin
+configuration.
 
-- PTZ controls: pan, tilt, and home button
-- Zoom in/out
-- Adjustable control speed
-- Disconnect
-- Hide/show controls
+### Steering a camera
 
-- If the browser loses its connection while someone is panning, tilting or zooming,
-  the plugin stops the camera within a few seconds. A camera on its way to the
-  home position continues to it
+![Steering a camera by dragging the picture](doc/live.jpg)
+
+|                      | Touch                            | Mouse                          | Keyboard                         |
+| -------------------- | -------------------------------- | ------------------------------ | -------------------------------- |
+| Pan and tilt         | Drag the picture, or use the pad | Drag the picture               | Arrow keys, slowly with Shift    |
+| Zoom                 | Pinch, or hold + or −            | Scroll                         | `+` and `-`                      |
+| Home position        | House button                     | House button                   | `H`                              |
+| Another camera       | Arrows beside the name           | Arrows beside the name         | `1` to `9`, Page up, Page down   |
+| All cameras          | Tiles button                     | Tiles button                   | `Esc`                            |
+| Full screen          | Full screen button               | Full screen button             | `F`                              |
+| Night colors         | Moon button                      | Moon button                    | `N`                              |
+
+- The further you drag from where you started, the faster the camera moves. It
+  stops when you let go, and within seconds when the browser that moves it closes
+  or loses its connection
+- Save where the camera points under a name, such as "Dock lines", and return
+  there with one tap. The positions are stored in the camera
+- Cameras that cannot move are magnified by the same gestures instead, and so are
+  all cameras for users who may not move them
+
+### On a phone and at night
+
+![On a phone, by day and at night](doc/phone.jpg)
+
+- Night colors turn everything dim and red, including the pictures, to preserve
+  night vision. They follow the Signal K path `environment.mode`, which plugins
+  such as signalk-derived-data provide, until you choose otherwise
+- On an upright phone, the controls are below the picture
+
+### In dashboards
+
+Bookmark the page while a camera is shown to open that camera directly, or show
+it in another webapp or dashboard:
+
+- `/signalk-onvif-camera/?camera=<address>` with controls
+- `/signalk-onvif-camera/?camera=<address>&embed=1` with the picture only
+
+"Details and settings" has these and other links to copy.
 
 ## Security
 
 The plugin follows the security settings of the Signal K server. When security
 is enabled:
 
-| User level           | View cameras | Control PTZ, change profile |
-| -------------------- | ------------ | --------------------------- |
-| Not logged in        | No           | No                          |
-| Read only            | Yes (\*)     | No                          |
-| Read/write and admin | Yes (\*)     | Yes                         |
+| User level    | View cameras | Control PTZ, change profile | Set up cameras |
+| ------------- | ------------ | --------------------------- | -------------- |
+| Not logged in | No           | No                          | No             |
+| Read only     | Yes (\*)     | No                          | No             |
+| Read/write    | Yes (\*)     | Yes                         | No             |
+| Admin         | Yes          | Yes                         | Yes            |
 
 "Allow readonly access" in the server's security settings gives visitors who are
 not logged in the same access as read-only users. PTZ commands are authorized
 like PUT requests, so access control lists for `sensors.camera.ptz.*` apply.
 In the webapp, permission to move cameras includes permission to stop them.
 
-(\*) Signal K servers older than 2.31 restrict plugin HTTP routes, and thereby
-camera images, to admin users.
+(\*) Signal K servers older than 2.31 restrict plugin HTTP routes to admin users.
+There, the webapp works for everyone, but the [image URLs](#image-urls) do not.
 
 ## Image URLs
 
@@ -92,6 +129,9 @@ a media profile by its token. The plugin connects to the camera when needed.
 | `/plugins/signalk-onvif-camera/api/streams?address=<ip>`  | RTSP and HTTP stream addresses   |
 | `/plugins/signalk-onvif-camera/api/profiles?address=<ip>` | The media profiles of the camera |
 
+The `X-Captured-At` header of each image, also within the video stream, tells when
+it was requested from the camera, in milliseconds since 1970.
+
 With "Publish camera data to Signal K paths" enabled, the image URLs of each
 connected camera are also available at `sensors.camera.<nickname>`.
 
@@ -100,12 +140,13 @@ connected camera are also available at `sensors.camera.<nickname>`.
 For external plugins or apps, PTZ can also be controlled through Signal K's
 standard [PUT / request](https://signalk.org/specification/1.7.0/doc/put.html)
 mechanism, without speaking the plugin's WebSocket protocol. The plugin
-registers PUT handlers on three paths (context `vessels.self`):
+registers PUT handlers on four paths (context `vessels.self`):
 
 | Path                      | Value                                          | Action                          |
 | ------------------------- | ---------------------------------------------- | ------------------------------- |
 | `sensors.camera.ptz.move` | `{ "address": "<ip>", "speed": { "x": <-1..1>, "y": <-1..1>, "z": <-1..1> }, "timeout": <1..300> }` | Continuous pan/tilt/zoom move   |
 | `sensors.camera.ptz.stop` | `{ "address": "<ip>" }` (or just `"<ip>"`)     | Stop pan/tilt/zoom              |
+| `sensors.camera.ptz.preset` | `{ "address": "<ip>", "preset": "<name or token>" }` | Go to a position saved in the camera |
 | `sensors.camera.ptz.home` | `{ "address": "<ip>", "speed": <0..1> }` (or just `"<ip>"`) | Go to the camera's home position |
 
 The `address` is the camera's IP address or host name, as shown in the webapp. `speed` (for `move`) and `timeout`
@@ -148,7 +189,7 @@ app.putSelfPath('sensors.camera.ptz.move', {
 
 Handlers respond asynchronously with the standard Signal K PUT result. The
 `statusCode` is `200` on success, `400` for invalid input, `404` when the
-camera is neither in the Camera List nor discovered, `405` when the camera has no PTZ support, `409`
+camera is neither in the Camera List nor discovered or has no such preset, `405` when the camera has no PTZ support, `409`
 when the camera has no media profile selected or a later command has replaced
 this one before it was sent, `502` when connecting to or commanding the camera
 fails, and `503` while the plugin is not running.

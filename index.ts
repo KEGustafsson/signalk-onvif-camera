@@ -27,6 +27,7 @@ SOFTWARE.
 import type { IncomingMessage } from 'http';
 
 import type { CameraConfig, Credentials } from './lib/camera-config';
+import type { CameraEntry } from './lib/camera-setup';
 import type { CameraService } from './lib/camera-service';
 import type { Camera } from './lib/device-registry';
 import type { RouteRegistrarLike } from './lib/http-api';
@@ -40,15 +41,14 @@ const onvif = require('./lib/node-onvif') as {
   stopProbe(): void;
   OnvifDevice: import('./lib/device-registry').DeviceFactory;
 };
-const fs = require('fs') as typeof import('fs');
-const path = require('path') as typeof import('path');
 const { parseCameraList, resolveCameraHosts } = require('./lib/camera-config') as typeof import('./lib/camera-config');
+const { removeCameraEntry, saveCameraEntry } = require('./lib/camera-setup') as typeof import('./lib/camera-setup');
 const { DeviceRegistry } = require('./lib/device-registry') as typeof import('./lib/device-registry');
 const { FrameBroker } = require('./lib/frame-broker') as typeof import('./lib/frame-broker');
 const { HttpApi } = require('./lib/http-api') as typeof import('./lib/http-api');
 const { PtzError } = require('./lib/ptz-channel') as typeof import('./lib/ptz-channel');
 const { PtzOperators } = require('./lib/ptz-operators') as typeof import('./lib/ptz-operators');
-const { isStillAuthenticated, isWsWriteAllowed } = require('./lib/signalk-security') as typeof import('./lib/signalk-security');
+const { isStillAuthenticated, isWsAdmin, isWsWriteAllowed } = require('./lib/signalk-security') as typeof import('./lib/signalk-security');
 const { validateDeviceAddress, validatePTZCommand } = require('./lib/utils/validation') as {
   validateDeviceAddress(address: unknown): string;
   validatePTZCommand(params: UnknownRecord): UnknownRecord;
@@ -113,6 +113,8 @@ type PutHandler = (
 interface PluginApp {
   debug(...args: unknown[]): void;
   setPluginStatus?(message: string): void;
+  getSelfPath?(path: string): unknown;
+  savePluginOptions?(configuration: UnknownRecord, callback: (error?: Error | null) => void): void;
   handleMessage?(pluginId: string, delta: UnknownRecord): void;
   registerPutHandler?(context: string, path: string, handler: PutHandler, source?: string): void;
   registerWebSocket?(path: string): PluginWebSocketServerLike;
@@ -123,7 +125,8 @@ interface PluginApp {
 /** Everything that belongs to one run of the plugin, from start() to stop(). */
 interface PluginSession extends CameraService {
   readonly ipAddress: string | undefined;
-  readonly cameraConfigs: CameraConfig[];
+  options: UnknownRecord;
+  cameraConfigs: CameraConfig[];
   readonly isPublishing: boolean;
   readonly timers: Set<ReturnType<typeof setTimeout>>;
   /** The search for cameras that is going on. */
@@ -138,6 +141,7 @@ const MIN_SNAPSHOT_INTERVAL_MS = 50;
 const DEFAULT_DISCOVERY_DELAY_S = 5;
 // A probe takes a few seconds, so there is no point in running them closer.
 const MIN_AUTO_DISCOVERY_INTERVAL_S = 10;
+const ENVIRONMENT_CHECK_INTERVAL_MS = 10000;
 // Timers fire immediately, over and over, when their delay exceeds 32 bits.
 const MAX_TIMER_DELAY_S = 2 ** 31 / 1000 - 1;
 
@@ -166,13 +170,8 @@ function toNumber(value: unknown, fallback: number, minimum: number, maximum = M
   return typeof value === 'number' && Number.isFinite(value) ? Math.min(Math.max(value, minimum), maximum) : fallback;
 }
 
-function resolvePublicFilePath(fileName: string): string {
-  const sourcePath = path.join(__dirname, 'public', fileName);
-  if (fs.existsSync(path.join(__dirname, 'public'))) {
-    return sourcePath;
-  }
-
-  return path.join(__dirname, '..', 'public', fileName);
+function getDefaultCredentials(options: UnknownRecord): Credentials {
+  return { user: toText(options.userName), pass: toText(options.password) };
 }
 
 function getImageUrls(camera: Camera): { mjpeg: string; snapshot: string } {
@@ -223,6 +222,10 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       }
     },
     isWriteAllowed: (request: IncomingMessage, writePath) => isWsWriteAllowed(app.securityStrategy, request, writePath),
+    isAdmin: (request: IncomingMessage) => isWsAdmin(app.securityStrategy, request),
+    saveCamera: (entry: CameraEntry) => changeCameraList((list) => saveCameraEntry(list, entry, getPublishedNickname(entry.address))),
+    removeCamera: (camera) => changeCameraList((list) => removeCameraEntry(list, camera.config?.address ?? '')),
+    getEnvironmentMode,
     getImageUrls,
     log: (message) => app.debug(message)
   });
@@ -323,19 +326,21 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   function start(options: UnknownRecord = {}): void {
     stop();
 
-    const credentials: Credentials = { user: toText(options.userName), pass: toText(options.password) };
+    const credentials = getDefaultCredentials(options);
     const cameraConfigs = parseCameraList(options.cameras, credentials, (message) => app.debug(message));
     const snapshotInterval = toNumber(options.snapshotInterval, DEFAULT_SNAPSHOT_INTERVAL_MS, MIN_SNAPSHOT_INTERVAL_MS);
     const registry = new DeviceRegistry({
       OnvifDevice: onvif.OnvifDevice,
       configs: cameraConfigs,
       defaultCredentials: credentials,
+      onChange: () => handleChange(current),
       onConnected: (camera, information) => handleConnected(current, camera, information),
       onConnectionLost: (camera) => handleConnectionLost(current, camera),
       log: (message) => app.debug(message)
     });
     const current: PluginSession = {
       registry,
+      options,
       cameraConfigs,
       snapshotInterval,
       ipAddress: toText(options.ipAddress).trim() || undefined,
@@ -350,15 +355,20 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     };
     session = current;
 
-    try {
-      fs.writeFileSync(resolvePublicFilePath('browserdata.json'), JSON.stringify([{ snapshotInterval }]));
-    } catch (error) {
-      app.debug('Failed to write browserdata.json:', (error as Error).message);
-    }
-
     registerPutHandlers();
     openWebSocketEndpoint();
-    updateStatus(current);
+    handleChange(current);
+
+    let environmentMode = getEnvironmentMode();
+    current.timers.add(setInterval(() => {
+      if (environmentMode !== getEnvironmentMode()) {
+        environmentMode = getEnvironmentMode();
+        wsApi.announceState();
+      }
+      if (wsApi.isWatched) {
+        registry.retryRejected();
+      }
+    }, ENVIRONMENT_CHECK_INTERVAL_MS));
 
     if (options.discoverOnStart !== false) {
       const delay = toNumber(options.startupDiscoveryDelay, DEFAULT_DISCOVERY_DELAY_S, 0);
@@ -399,12 +409,51 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     app.debug(wsEndpoint ? 'Onvif Camera WebSocket endpoint is open' : 'SignalK HTTP server not available - WebSocket disabled');
   }
 
-  function updateStatus({ registry }: PluginSession): void {
-    const cameras = registry.list();
+  function handleChange(current: PluginSession): void {
+    // The registry reports the cameras it starts with before the session exists.
+    if (session !== current) {
+      return;
+    }
+    wsApi.announceState();
+    const cameras = current.registry.list();
     const connected = cameras.filter((camera) => camera.isConnected).length;
     app.setPluginStatus?.(cameras.length === 0
       ? 'No cameras found yet'
       : `${cameras.length} camera${cameras.length === 1 ? '' : 's'} available, ${connected} connected`);
+  }
+
+  /** Day or night, as set by the crew or by a plugin such as derived-data. */
+  function getEnvironmentMode(): string | null {
+    const mode = app.getSelfPath?.('environment.mode');
+    const value = typeof mode === 'object' && mode !== null ? (mode as UnknownRecord).value : mode;
+    return typeof value === 'string' ? value : null;
+  }
+
+  /** The nickname that others know a camera by, which renaming it must not change. */
+  function getPublishedNickname(address: string): string | undefined {
+    return session?.isPublishing ? session.registry.findForSetup(address)?.camera.nickname : undefined;
+  }
+
+  async function changeCameraList(change: (list: unknown) => UnknownRecord[]): Promise<void> {
+    const current = session;
+    if (!current) {
+      throw new Error('The plugin is not running');
+    }
+    const cameras = change(current.options.cameras);
+    const options = { ...current.options, cameras };
+    await new Promise<void>((resolve, reject) => {
+      if (!app.savePluginOptions) {
+        reject(new Error('This Signal K server cannot save plugin settings'));
+        return;
+      }
+      app.savePluginOptions(options, (error) => (error ? reject(error) : resolve()));
+    });
+    if (session !== current) {
+      return;
+    }
+    current.options = options;
+    current.cameraConfigs = parseCameraList(cameras, getDefaultCredentials(options), (message) => app.debug(message));
+    current.registry.reconfigure(current.cameraConfigs);
   }
 
   // ── Discovery and connecting ───────────────────────────────────────────────
@@ -437,7 +486,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
         connected: false
       }));
     }
-    updateStatus(current);
   }
 
   async function discoverInBackground(current: PluginSession): Promise<void> {
@@ -462,7 +510,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     if (session !== current) {
       return;
     }
-    updateStatus(current);
     if (current.isPublishing) {
       publishCamera(camera, {
         manufacturer: information?.Manufacturer || 'Unknown',
@@ -479,7 +526,6 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       return;
     }
     app.debug(`Lost the connection to ${camera.address}`);
-    updateStatus(current);
     if (current.isPublishing) {
       publishCamera(camera, { address: camera.address, connected: false, ...getImageUrls(camera) });
     }
@@ -500,7 +546,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   // Signal K's standard PUT mechanism, giving external plugins and apps an easy
   // integration point that does not require the plugin's WebSocket protocol.
   // External clients issue a PUT to
-  //   /signalk/v1/api/vessels/self/sensors/camera/ptz/{move,stop,home}
+  //   /signalk/v1/api/vessels/self/sensors/camera/ptz/{move,stop,home,preset}
   // (or send an equivalent delta put request) with a value carrying the target
   // camera address.
 
@@ -513,6 +559,7 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     app.registerPutHandler('vessels.self', `${PTZ_BASE_PATH}.move`, handlePtzMovePut, plugin.id);
     app.registerPutHandler('vessels.self', `${PTZ_BASE_PATH}.stop`, handlePtzStopPut, plugin.id);
     app.registerPutHandler('vessels.self', `${PTZ_BASE_PATH}.home`, handlePtzHomePut, plugin.id);
+    app.registerPutHandler('vessels.self', `${PTZ_BASE_PATH}.preset`, handlePtzPresetPut, plugin.id);
     app.debug('Onvif Camera PTZ PUT handlers registered');
   }
 
@@ -587,6 +634,29 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       return toPutResult(new PutError('Speed must be between 0 and 1', 400));
     }
     return runPtzPut(address, (camera) => camera.ptz.home(speed), callback);
+  }
+
+  // PUT sensors.camera.ptz.preset
+  // value: { address, preset } — go to a saved position, by its name or token.
+  function handlePtzPresetPut(_context: string, _path: string, value: unknown, callback: PutHandlerCallback): PutHandlerResult {
+    const { address, preset } = normalizePtzPutValue(value);
+    try {
+      validateDeviceAddress(address);
+    } catch (error) {
+      return toPutResult(new PutError((error as Error).message, 400));
+    }
+    if (typeof preset !== 'string' || !preset) {
+      return toPutResult(new PutError('The name or token of a preset is required', 400));
+    }
+    return runPtzPut(address as string, async (camera) => {
+      await session?.registry.ensureConnected(camera);
+      const presets = camera.device.services.ptz ? await camera.device.getPtzPresets() : [];
+      const match = presets.find(({ token }) => token === preset) ?? presets.find(({ name }) => name.toLowerCase() === preset.toLowerCase());
+      if (!match && camera.device.services.ptz) {
+        throw new PutError(`The camera has no preset '${preset}'`, 404);
+      }
+      await camera.ptz.gotoPreset(match?.token ?? preset);
+    }, callback);
   }
 
   return plugin;

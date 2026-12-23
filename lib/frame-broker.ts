@@ -13,6 +13,11 @@ import type { OnvifDeviceLike, SnapshotResponse } from './types';
 const { isUnauthorized } = require('./modules/http-client') as typeof import('./modules/http-client');
 const { getServerTime } = require('./server-clock') as typeof import('./server-clock');
 
+export interface Frame extends SnapshotResponse {
+  /** When the image was requested from the camera, in the time of getServerTime(). */
+  capturedAt: number;
+}
+
 export interface FrameBrokerOptions {
   /** Milliseconds for which an image counts as current. */
   maxAge: number;
@@ -32,11 +37,11 @@ export type ProfileSelection = string | number | undefined;
 const REJECTED_RETRY_DELAY_MS = 60000;
 
 export class FrameBroker {
-  private readonly frames = new Map<string, { device: OnvifDeviceLike; frame: Promise<SnapshotResponse> }>();
+  private readonly frames = new Map<string, { device: OnvifDeviceLike; frame: Promise<Frame> }>();
 
   constructor(private readonly options: FrameBrokerOptions) {}
 
-  public getFrame(camera: Camera, profile?: ProfileSelection): Promise<SnapshotResponse> {
+  public getFrame(camera: Camera, profile?: ProfileSelection): Promise<Frame> {
     const { device } = camera;
     const token = profile === undefined ? device.getCurrentProfile()?.token : device.getProfile(profile)?.token;
     const key = JSON.stringify([camera.address, token]);
@@ -72,7 +77,8 @@ export class FrameBroker {
     return frame;
   }
 
-  private fetchFrame(device: OnvifDeviceLike, profile: ProfileSelection): Promise<SnapshotResponse> {
+  private fetchFrame(device: OnvifDeviceLike, profile: ProfileSelection): Promise<Frame> {
+    const capturedAt = getServerTime();
     return new Promise((resolve, reject) => {
       const onResult = (error: Error | null, result?: SnapshotResponse): void => {
         if (error) {
@@ -80,7 +86,7 @@ export class FrameBroker {
         } else if (!result?.body?.length) {
           reject(new EmptyFrameError());
         } else {
-          resolve(result);
+          resolve({ ...result, capturedAt });
         }
       };
       if (profile === undefined) {

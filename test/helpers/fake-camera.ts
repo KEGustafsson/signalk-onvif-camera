@@ -52,6 +52,8 @@ function unescapeXml(value: string): string {
 
 export class FakeCamera {
   public readonly requests: FakeCameraRequest[] = [];
+  /** Names of the saved positions, by token. */
+  public readonly presets = new Map<string, string>([['1', 'Dock']]);
   /** Milliseconds a SOAP operation takes before the camera carries it out. */
   public readonly latency: Record<string, number> = {};
   /** SOAP operations that have been requested but not carried out yet. */
@@ -180,7 +182,7 @@ export class FakeCamera {
       request.socket.destroy();
       return;
     }
-    this.sendSoap(response, 200, this.soapResponse(action));
+    this.sendSoap(response, 200, this.soapResponse(action, body));
   }
 
   private sendSoap(response: ServerResponse, status: number, body: string): void {
@@ -190,7 +192,7 @@ export class FakeCamera {
     response.end(xml);
   }
 
-  private soapResponse(action: string): string {
+  private soapResponse(action: string, body: string): string {
     const base = this.options.reportedOrigin ?? `http://127.0.0.1:${this.port}`;
     switch (action) {
       case 'GetSystemDateAndTime': {
@@ -219,6 +221,18 @@ export class FakeCamera {
         return '<GetStreamUriResponse><MediaUri><Uri>rtsp://127.0.0.1:554/main</Uri></MediaUri></GetStreamUriResponse>';
       case 'GetSnapshotUri':
         return `<GetSnapshotUriResponse><MediaUri><Uri>${base}/snapshot.jpg</Uri></MediaUri></GetSnapshotUriResponse>`;
+      case 'GetPresets':
+        return '<GetPresetsResponse>' + Array.from(this.presets, ([token, name]) => (
+          `<Preset token="${token}"><Name>${name}</Name></Preset>`
+        )).join('') + '</GetPresetsResponse>';
+      case 'SetPreset': {
+        const token = String(this.presets.size + 1);
+        this.presets.set(token, body.match(/<tptz:PresetName>(.*?)</)?.[1] ?? '');
+        return `<SetPresetResponse><PresetToken>${token}</PresetToken></SetPresetResponse>`;
+      }
+      case 'RemovePreset':
+        this.presets.delete(body.match(/<tptz:PresetToken>(.*?)</)?.[1] ?? '');
+        return '<RemovePresetResponse/>';
       default:
         return `<${action}Response/>`;
     }

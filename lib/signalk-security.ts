@@ -14,6 +14,9 @@ import type { IncomingMessage } from 'http';
 export interface SecurityStrategyLike {
   /** Attaches the principal to the request. Throws when access is denied. */
   authorizeWS?(request: IncomingMessage): void;
+  /** Provided by recent servers. */
+  hasAdminAccess?(request: IncomingMessage): boolean;
+  isDummy?(): boolean;
   shouldAllowPut?(request: IncomingMessage, context: string, source: string | null, path: string): boolean;
 }
 
@@ -21,6 +24,8 @@ export interface SecurityStrategyLike {
 interface UpgradeRequest extends IncomingMessage {
   cookies?: Record<string, string>;
   query?: Record<string, string>;
+  /** Set by authorizeWS(). */
+  skPrincipal?: { permissions?: string };
 }
 
 function decodeCookieValue(value: string): string {
@@ -114,4 +119,14 @@ export function isWsWriteAllowed(strategy: SecurityStrategyLike | undefined, req
   }
   return typeof strategy.shouldAllowPut === 'function'
     && strategy.shouldAllowPut(request, 'vessels.self', null, path) === true;
+}
+
+/** Whether an authenticated WebSocket client may change the configuration. */
+export function isWsAdmin(strategy: SecurityStrategyLike | undefined, request: IncomingMessage): boolean {
+  if (!strategy || strategy.isDummy?.() === true) {
+    return true;
+  }
+  return typeof strategy.hasAdminAccess === 'function'
+    ? strategy.hasAdminAccess(request) === true
+    : (request as UpgradeRequest).skPrincipal?.permissions === 'admin';
 }

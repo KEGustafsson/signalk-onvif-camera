@@ -1,35 +1,53 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+const source = path.join(__dirname, '..', 'src');
+const html = fs.readFileSync(path.join(source, 'index.html'), 'utf8');
+
 describe('browser html', () => {
-  const htmlPath = path.join(__dirname, '..', 'src', 'index.html');
-  const html = fs.readFileSync(htmlPath, 'utf8');
-
-  test('keeps the connect form focused on device selection', () => {
-    expect(html).toContain('name="device"');
-    expect(html).not.toContain('name="user"');
-    expect(html).not.toContain('name="pass"');
-    expect(html).not.toContain('connect-credentials');
+  test('never puts what is entered into the address of the page', () => {
+    const forms = [...html.matchAll(/<form([^>]*)>/g)];
+    expect(forms.length).toBeGreaterThan(0);
+    forms.forEach(([, attributes]) => expect(attributes).toContain('method="dialog"'));
   });
 
-  test('does not depend on external CDN assets', () => {
-    expect(html).not.toContain('code.jquery.com');
-    expect(html).not.toContain('maxcdn.bootstrapcdn.com');
+  test('keeps browsers from filling in or storing the password of a camera', () => {
+    const fields = [...html.matchAll(/<input([^>]*type="password"[^>]*)>/g)];
+    expect(fields).toHaveLength(1);
+    expect(fields[0][1]).toContain('autocomplete="new-password"');
   });
 
-  test('uses the original overlay glyphicon classes locally', () => {
-    expect(html).toContain('glyphicon glyphicon-eye-open');
-    expect(html).toContain('glyphicon glyphicon-home');
-    expect(html).toContain('glyphicon glyphicon-link');
-    expect(html).toContain('glyphicon glyphicon-menu-left');
-    expect(html).toContain('glyphicon glyphicon-zoom-in');
-    expect(html).toContain('glyphicon glyphicon-copy');
+  test('loads nothing from other servers, as boats are often offline', () => {
+    const urls = [...html.matchAll(/(?:src|href)="([^"]*)"/g)].map((match) => match[1]);
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.filter((url) => /^(?:[a-z]+:)?\/\//i.test(url))).toEqual([]);
+    expect(fs.readFileSync(path.join(source, 'style.css'), 'utf8')).not.toMatch(/@import|url\(/);
   });
 
-  test('does not contain garbled PTZ control glyphs', () => {
-    expect(html).not.toContain('Ã¢â€”â‚¬');
-    expect(html).not.toContain('Ã¢â€“Â¶');
-    expect(html).not.toContain('Ã¢â€“Â²');
-    expect(html).not.toContain('Ã¢â€“Â¼');
+  test('defines every icon it uses', () => {
+    const used = new Set([...html.matchAll(/<use href="#([^"]+)"/g)].map((match) => match[1]));
+    used.forEach((icon) => expect(html).toContain(`<symbol id="${icon}"`));
+  });
+
+  test('has every element that the scripts look for', () => {
+    const scripts = fs.readdirSync(source).filter((file) => file.endsWith('.ts')).map((file) => fs.readFileSync(path.join(source, file), 'utf8')).join('\n');
+    const ids = [...scripts.matchAll(/find\('#([\w-]+)'/g)].map((match) => match[1]);
+    const icons = [...scripts.matchAll(/(?:createIcon|setIcon)\([^)]*?'([\w-]+)'(?: : '([\w-]+)')?\)/g)].flatMap((match) => match.slice(1).filter(Boolean));
+    expect(ids.length).toBeGreaterThan(20);
+    expect(icons.length).toBeGreaterThan(5);
+    ids.forEach((id) => expect(html).toContain(`id="${id}"`));
+    icons.forEach((icon) => expect(html).toContain(`<symbol id="icon-${icon}"`));
+  });
+
+  test('labels every button that has no text', () => {
+    const buttons = [...html.matchAll(/<button([^>]*)>\s*<svg/g)];
+    expect(buttons.length).toBeGreaterThan(0);
+    buttons.forEach(([, attributes]) => expect(attributes).toContain('aria-label='));
+  });
+
+  // They were once lost because .gitignore excluded them.
+  test.each(['favicon.ico', 'icons/icon-72x72.png'])('ships %s', (file) => {
+    expect(fs.statSync(path.join(source, 'public', file)).size).toBeGreaterThan(0);
+    expect(require('../package.json').signalk.appIcon).toBe('./icons/icon-72x72.png');
   });
 });

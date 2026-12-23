@@ -1,6 +1,7 @@
 import type { Camera } from '../lib/device-registry';
 import { FrameBroker } from '../lib/frame-broker';
 import { UnauthorizedError } from '../lib/modules/http-client';
+import { getServerTime } from '../lib/server-clock';
 import type { SnapshotResponse } from '../lib/types';
 
 type SnapshotCallback = (error: Error | null, frame?: SnapshotResponse) => void;
@@ -81,6 +82,15 @@ describe('FrameBroker', () => {
     void broker.getFrame(camera, 'main');
     void broker.getFrame(camera, 'sub');
     expect(pending.map(({ profile }) => profile)).toEqual([undefined, 'sub']);
+  });
+
+  test('tells when an image was requested from the camera', async () => {
+    const { camera, pending } = createCamera();
+    const requestedAt = getServerTime();
+    const result = new FrameBroker({ maxAge: 100 }).getFrame(camera);
+    jest.advanceTimersByTime(700);
+    pending[0].finish(null, frame);
+    await expect(result).resolves.toEqual({ ...frame, capturedAt: requestedAt });
   });
 
   test('does not repeat a rejected password at once, unless the camera is connected again', async () => {

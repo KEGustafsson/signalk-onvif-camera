@@ -107,7 +107,7 @@ describe('WebSocket endpoint security', () => {
     startPlugin();
     const client = await connectAs('reader-token');
     await client.request('startDiscovery');
-    await expect(client.request('connect', { address: ADDRESS })).resolves.toHaveProperty('result.Manufacturer', 'Fake');
+    await expect(client.request('connect', { address: ADDRESS })).resolves.toMatchObject({ result: { Manufacturer: 'Fake', canControl: false } });
     await expect(client.request('fetchSnapshot', { address: ADDRESS })).resolves.toHaveProperty('result');
 
     for (const [method, params] of [
@@ -183,6 +183,7 @@ describe('WebSocket endpoint security', () => {
     const client = await connectAs('crew-token');
     await client.request('startDiscovery');
     await client.request('connect', { address: ADDRESS });
+    security.putRequests.length = 0;
     await expect(client.request('ptzMove', { address: ADDRESS, speed: { x: 1 } })).resolves.toMatchObject({ result: true });
     await expect(client.request('ptzStop', { address: ADDRESS })).resolves.toMatchObject({ result: true });
     expect(security.putRequests).toEqual([

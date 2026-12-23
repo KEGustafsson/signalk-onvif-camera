@@ -52,3 +52,19 @@
   - Connecting to a camera no longer interrupts other viewers
   - Snapshot and stream URLs connect to the camera when needed, so that they work after a server restart
   - Publish cameras to Signal K whenever they are connected, and show the number of cameras in the plugin status
+  - Webapp: completely redesigned, for phones and chart plotters in particular
+    - All cameras at a glance, with live pictures. Select one to see it large
+    - Steer by dragging the picture, zoom by pinching or scrolling. Cameras that cannot move are magnified instead
+    - Every picture tells how old it is, so that a frozen one cannot pass for a live one. When the connection is too slow for video, the webapp notices and shows single pictures without the delay
+    - Night colors, which follow Signal K's `environment.mode`
+    - Save camera positions under a name and return to them with one tap
+    - Add, rename and remove cameras, and enter their passwords, without opening the plugin configuration
+    - Keyboard shortcuts, full screen, saving pictures, and a view without controls for dashboards
+    - The camera stops whenever a control is released, also outside the window, on touch screens and when switching windows
+    - Problems with the camera or connection are shown and recovered from, instead of leaving a blank panel
+    - Read-only users can view cameras on all Signal K servers, and see no controls that they may not use
+    - Much smaller download, without Bootstrap
+  - Notice when the password of a camera has been changed
+  - New PUT path `sensors.camera.ptz.preset` to go to a saved position
+  - The plugin no longer writes to its installation directory
+  - Include the app icon in builds from the repository
