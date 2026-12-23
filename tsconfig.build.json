@@ -1,20 +1,7 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": {
-    "declaration": false,
-    "sourceMap": false
-  },
   "include": [
     "index.ts",
     "lib/**/*.ts"
-  ],
-  "exclude": [
-    "node_modules",
-    "coverage",
-    "dist",
-    "public",
-    "src",
-    "test",
-    "vite.config.ts"
   ]
 }

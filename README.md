@@ -216,11 +216,19 @@ The script also exports its `ptzMove` / `ptzStop` / `ptzHome` helpers so you can
 
 ```bash
 npm install
-npm run build       # Build frontend (cleans public/ first)
-npm run dev         # Vite dev server
+npm run build       # Build the plugin (dist/) and the webapp (public/)
+npm run dev         # Serve the webapp with live reload
 npm test            # Run tests with coverage
 npm run lint        # Lint with ESLint
+npm run typecheck   # Check types
 ```
+
+Development requires Node.js 20.19 or later. `npm run dev` expects a Signal K
+server with the plugin at `http://localhost:3000`; set `SIGNALK_URL` to use
+another one.
+
+The tests run the plugin with real HTTP and WebSocket connections against
+simulated cameras; see [`test/helpers`](test/helpers).
 
 ## Version control
 
