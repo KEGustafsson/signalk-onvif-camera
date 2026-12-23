@@ -220,16 +220,6 @@ describe('signalk-onvif-camera plugin', () => {
       expect(() => plugin.stop()).not.toThrow();
     });
 
-    test('should abort active MJPEG streams on stop', () => {
-      // Verify the stream abort mechanism: mjpegStreams stores { abort } functions
-      // and stop() calls them. We check this by inspecting that stop() does not
-      // throw when a stream with an abort function is in the map.
-      plugin.start({ snapshotInterval: 100, discoverOnStart: false, autoDiscoveryInterval: 0 });
-      // Access mjpegStreams via closure isn't possible externally; instead verify
-      // stop() doesn't throw even with pending stream state.
-      expect(() => plugin.stop()).not.toThrow();
-    });
-
     test('should allow restart after stop', () => {
       const opts = { snapshotInterval: 100, discoverOnStart: false, autoDiscoveryInterval: 0 };
       plugin.start(opts);
@@ -259,46 +249,16 @@ describe('signalk-onvif-camera plugin', () => {
   // ── camera config building ───────────────────────────────────────────────────
 
   describe('camera config', () => {
-    test('should sanitize camera nicknames', () => {
-      const options = {
-        snapshotInterval: 100,
+    test('should report Camera List entries for the same camera', () => {
+      plugin.start({
         discoverOnStart: false,
-        autoDiscoveryInterval: 0,
         cameras: [
-          { address: '192.168.1.10', nickname: 'Bow Camera!', userName: 'u', password: 'p' }
+          { address: 'camera.local', userName: 'a', password: 'a' },
+          { address: 'http://camera.local:80/', userName: 'b', password: 'b' }
         ]
-      };
-      // Start without throwing - nickname sanitization happens internally
-      expect(() => plugin.start(options)).not.toThrow();
-    });
-
-    test('should fall back to default credentials when camera has none', () => {
-      const options = {
-        snapshotInterval: 100,
-        discoverOnStart: false,
-        autoDiscoveryInterval: 0,
-        userName: 'defaultUser',
-        password: 'defaultPass',
-        cameras: [
-          { address: '192.168.1.11' }
-        ]
-      };
-      expect(() => plugin.start(options)).not.toThrow();
-    });
-
-    test('should flag Camera List entries that collapse to the same normalized address', () => {
-      const options = {
-        snapshotInterval: 100,
-        discoverOnStart: false,
-        autoDiscoveryInterval: 0,
-        cameras: [
-          { address: 'camera.local:8000', userName: 'a', password: 'a' },
-          { address: 'camera.local:8080', userName: 'b', password: 'b' }
-        ]
-      };
-      expect(() => plugin.start(options)).not.toThrow();
+      });
       const messages = mockApp.debug.mock.calls.map((call) => String(call[0]));
-      expect(messages.some((m) => m.includes("multiple entries resolving to 'camera.local'"))).toBe(true);
+      expect(messages).toContain("Camera List has multiple entries for 'camera.local'; only the first is used");
     });
 
     test('should warn about a Camera List entry without an address', () => {

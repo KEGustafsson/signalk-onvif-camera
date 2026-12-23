@@ -13,66 +13,18 @@ module.exports = {
   moduleFileExtensions: ['ts', 'js', 'json'],
   verbose: true,
   coverageThreshold: {
-    // Per-file thresholds for files with dedicated unit/integration coverage.
-    './index.ts': {
-      lines: 45,
-      functions: 30,
-      branches: 30,
-      statements: 45
-    },
-    './lib/node-onvif.ts': {
-      lines: 70,
-      functions: 45,
-      branches: 50,
-      statements: 70
-    },
-    './lib/modules/device.ts': {
-      lines: 28,
-      functions: 17,
-      branches: 12,
-      statements: 28
-    },
-    './lib/modules/http-auth.ts': {
-      lines: 90,
-      functions: 95,
-      branches: 70,
-      statements: 90
-    },
-    './lib/modules/service-device.ts': {
-      lines: 8,
-      functions: 1,
-      branches: 8,
-      statements: 8
-    },
-    './lib/modules/service-events.ts': {
-      lines: 44,
-      functions: 24,
-      branches: 29,
-      statements: 44
-    },
-    './lib/modules/service-media.ts': {
-      lines: 9,
-      functions: 2,
-      branches: 3,
-      statements: 9
-    },
-    './lib/modules/service-ptz.ts': {
-      lines: 13,
-      functions: 5,
-      branches: 6,
-      statements: 13
-    },
-    './lib/modules/soap.ts': {
-      lines: 28,
-      functions: 30,
-      branches: 7,
-      statements: 28
-    },
-    './lib/utils/validation.ts': {
-      lines: 85,
-      functions: 85,
-      branches: 80,
-      statements: 85
-    }
+    // The parts of the plugin that are covered by the plugin's own use of them.
+    './index.ts': { statements: 90, branches: 75, functions: 90, lines: 90 },
+    './lib/*.ts': { statements: 85, branches: 75, functions: 85, lines: 85 },
+    './lib/utils/*.ts': { statements: 85, branches: 80, functions: 85, lines: 85 },
+    './lib/modules/device.ts': { statements: 75, branches: 50, functions: 80, lines: 75 },
+    './lib/modules/http-auth.ts': { statements: 90, branches: 80, functions: 95, lines: 90 },
+    './lib/modules/http-client.ts': { statements: 90, branches: 75, functions: 95, lines: 90 },
+    './lib/modules/soap.ts': { statements: 85, branches: 75, functions: 90, lines: 85 },
+    // Bindings for complete ONVIF services, of which the plugin uses a few calls.
+    './lib/modules/service-device.ts': { statements: 8, branches: 8, functions: 1, lines: 8 },
+    './lib/modules/service-events.ts': { statements: 44, branches: 29, functions: 24, lines: 44 },
+    './lib/modules/service-media.ts': { statements: 9, branches: 3, functions: 2, lines: 9 },
+    './lib/modules/service-ptz.ts': { statements: 13, branches: 6, functions: 5, lines: 13 }
   }
 };

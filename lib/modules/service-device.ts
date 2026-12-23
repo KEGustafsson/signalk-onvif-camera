@@ -193,7 +193,7 @@ const OnvifServiceDevice = function (this: OnvifServiceDeviceState, params: Serv
   }
 
   if('user' in params) {
-    if((err_msg = mOnvifSoap.isInvalidValue(params['user'], 'string', true))) {
+    if((err_msg = mOnvifSoap.isInvalidCredential(params['user']))) {
       throw new Error('The "user" property was invalid: ' + err_msg);
     } else {
       this.user = params['user'] || '';
@@ -201,7 +201,7 @@ const OnvifServiceDevice = function (this: OnvifServiceDeviceState, params: Serv
   }
 
   if('pass' in params) {
-    if((err_msg = mOnvifSoap.isInvalidValue(params['pass'], 'string', true))) {
+    if((err_msg = mOnvifSoap.isInvalidCredential(params['pass']))) {
       throw new Error('The "pass" property was invalid: ' + err_msg);
     } else {
       this.pass = params['pass'] || '';
@@ -210,8 +210,8 @@ const OnvifServiceDevice = function (this: OnvifServiceDeviceState, params: Serv
 
   this.oxaddr = new URL(this.xaddr);
   if(this.user) {
-    this.oxaddr.username = this.user;
-    this.oxaddr.password = this.pass;
+    this.oxaddr.username = encodeURIComponent(this.user);
+    this.oxaddr.password = encodeURIComponent(this.pass);
   }
 
   this.time_diff = 0;
@@ -246,8 +246,8 @@ OnvifServiceDevice.prototype.setAuth = function (user, pass) {
   this.user = user || '';
   this.pass = pass || '';
   if(this.user) {
-    this.oxaddr.username = this.user;
-    this.oxaddr.password = this.pass;
+    this.oxaddr.username = encodeURIComponent(this.user);
+    this.oxaddr.password = encodeURIComponent(this.pass);
   } else {
     this.oxaddr.username = '';
     this.oxaddr.password = '';

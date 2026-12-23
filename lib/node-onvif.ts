@@ -1,372 +1,252 @@
-/* ------------------------------------------------------------------
-* node-onvif - node-onvif.js
-*
-* Copyright (c) 2016 - 2017, Futomi Hatano, All rights reserved.
-* Released under the MIT license
-* Date: 2017-09-30
-* ---------------------------------------------------------------- */
-'use strict';
+/**
+ * Finds ONVIF cameras on the local network with WS-Discovery.
+ *
+ * Derived from node-onvif, Copyright (c) 2016 - 2017, Futomi Hatano,
+ * released under the MIT license.
+ */
 
-import type { Socket } from 'dgram';
-import type { NodeStyleCallback, OnvifDiscoveryDevice, OnvifDeviceLike, OnvifSoapLike, UnknownRecord, VoidCallback } from './types';
+import { randomUUID } from 'crypto';
+import type { RemoteInfo, Socket } from 'dgram';
+import type { NetworkInterfaceInfo } from 'os';
+
+import type { OnvifDeviceLike, OnvifDiscoveryDevice, OnvifSoapLike, UnknownRecord } from './types';
 
 const mDgram = require('dgram') as typeof import('dgram');
-const mCrypto = require('crypto') as typeof import('crypto');
+const mNet = require('net') as typeof import('net');
+const mOs = require('os') as typeof import('os');
+const { discovery: mConfig } = require('./config/defaults') as {
+  discovery: { interval: number; retryMax: number; wait: number; multicastAddress: string; port: number };
+};
+const mSoap = require('./modules/soap') as OnvifSoapLike;
+const OnvifDevice = require('./modules/device') as new (params: { address?: string; xaddr?: string; keepAddr?: boolean }) => OnvifDeviceLike;
 
-type OnvifDeviceConstructor = new (params: {
-  address?: string;
-  xaddr?: string;
-  user?: string;
-  pass?: string;
-}) => OnvifDeviceLike;
-
-type DiscoveryCallback = (result: OnvifDiscoveryDevice | Error) => void;
+const PROBED_TYPES = ['NetworkVideoTransmitter', 'Device', 'NetworkVideoDisplay'];
 
 function toRecord(value: unknown): UnknownRecord | null {
   return typeof value === 'object' && value !== null ? value as UnknownRecord : null;
 }
 
-function toStringValue(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
+// The text of an element, which is an object when the element has attributes.
+function toText(value: unknown): string {
+  const text = typeof value === 'string' ? value : toRecord(value)?.['_'];
+  return typeof text === 'string' ? text.trim() : '';
 }
 
 function toStringList(value: unknown): string[] {
-  const rawValue = typeof value === 'string'
-    ? value
-    : (() => {
-      const record = toRecord(value);
-      return record && typeof record['_'] === 'string' ? record['_'] : '';
-    })();
-  return rawValue.split(/\s+/).filter(Boolean);
+  return toText(value).split(/\s+/).filter(Boolean);
+}
+
+/**
+ * The IPv4 addresses of the network interfaces to search for cameras on. None
+ * when the preferred one is not there: whoever has chosen one network does not
+ * want all the others to be searched because the address has changed.
+ */
+function getProbeAddresses(
+  preferred: string | undefined,
+  interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = mOs.networkInterfaces()
+): string[] {
+  const addresses = Object.values(interfaces)
+    .flatMap((infos) => infos ?? [])
+    // Node.js 18.0 to 18.3 reported the family as a number.
+    .filter((info) => !info.internal && (info.family === 'IPv4' || (info.family as unknown) === 4))
+    .map((info) => info.address);
+  return preferred ? addresses.filter((address) => address === preferred) : addresses;
+}
+
+/**
+ * Orders the addresses a camera announces by how likely they are to work.
+ * Cameras list link-local, IPv6 and outdated addresses too, but the address the
+ * reply came from is certain to be reachable.
+ */
+function sortXaddrs(xaddrs: string[], responder: string | undefined): string[] {
+  const rank = (xaddr: string): number => {
+    let host: string;
+    try {
+      host = new URL(xaddr).hostname;
+    } catch (_error) {
+      return 4;
+    }
+    if (host === responder) {
+      return 0;
+    }
+    if (host.startsWith('[') || host.startsWith('169.254.')) {
+      return 3;
+    }
+    return mNet.isIPv4(host) ? 1 : 2;
+  };
+  return [...xaddrs].sort((a, b) => rank(a) - rank(b));
+}
+
+function parseProbeMatch(probeMatch: UnknownRecord, responder: string | undefined): OnvifDiscoveryDevice | null {
+  const urn = toText(toRecord(probeMatch['EndpointReference'])?.['Address']);
+  const xaddrs = sortXaddrs(toStringList(probeMatch['XAddrs']), responder);
+  const scopes = toStringList(probeMatch['Scopes']);
+  if (!urn || xaddrs.length === 0) {
+    return null;
+  }
+  const getScope = (category: string): string => {
+    const prefix = `onvif://www.onvif.org/${category}/`;
+    return scopes.filter((scope) => scope.startsWith(prefix)).pop()?.split('/').pop() ?? '';
+  };
+  return {
+    urn,
+    name: getScope('name').replace(/_/g, ' '),
+    hardware: getScope('hardware'),
+    location: getScope('location'),
+    types: toStringList(probeMatch['Types']),
+    xaddrs,
+    scopes
+  };
+}
+
+function parseProbeMatches(result: unknown, responder?: string): OnvifDiscoveryDevice[] {
+  const probeMatches = toRecord(toRecord(toRecord(result)?.['Body'])?.['ProbeMatches'])?.['ProbeMatch'];
+  return (Array.isArray(probeMatches) ? probeMatches : [probeMatches])
+    .map((value) => toRecord(value))
+    .map((probeMatch) => probeMatch && parseProbeMatch(probeMatch, responder))
+    .filter((device): device is OnvifDiscoveryDevice => device !== null);
+}
+
+function createProbeMessage(type: string): Buffer {
+  return Buffer.from('<?xml version="1.0" encoding="UTF-8"?>'
+    + '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
+    + '<s:Header>'
+    + '<a:Action s:mustUnderstand="1">http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</a:Action>'
+    + `<a:MessageID>uuid:${randomUUID()}</a:MessageID>`
+    + '<a:ReplyTo><a:Address>http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo>'
+    + '<a:To s:mustUnderstand="1">urn:schemas-xmlsoap-org:ws:2005:04:discovery</a:To>'
+    + '</s:Header>'
+    + '<s:Body>'
+    + '<Probe xmlns="http://schemas.xmlsoap.org/ws/2005/04/discovery">'
+    + '<d:Types xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dp0="http://www.onvif.org/ver10/network/wsdl">'
+    + `dp0:${type}</d:Types>`
+    + '</Probe>'
+    + '</s:Body>'
+    + '</s:Envelope>', 'utf8');
+}
+
+class Probe {
+  public readonly result: Promise<OnvifDiscoveryDevice[]>;
+  private readonly devices = new Map<string, OnvifDiscoveryDevice>();
+  private readonly sockets = new Set<Socket>();
+  private readonly timers = new Set<NodeJS.Timeout>();
+  private settle: { resolve(devices: OnvifDiscoveryDevice[]): void; reject(error: Error): void } | null = null;
+
+  constructor(addresses: string[]) {
+    this.result = new Promise((resolve, reject) => {
+      this.settle = { resolve, reject };
+    });
+    // Repeats use the same message ID, so that cameras can recognise them.
+    const messages = PROBED_TYPES.map(createProbeMessage);
+    // Without a known interface, leave the choice to the operating system.
+    (addresses.length > 0 ? addresses : [undefined]).forEach((address) => this.probeInterface(address, messages));
+    this.after(mConfig.wait, () => this.finish(null));
+  }
+
+  public cancel(): void {
+    this.finish(new Error('Discovery was cancelled'));
+  }
+
+  private after(milliseconds: number, callback: () => void): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      callback();
+    }, milliseconds);
+    this.timers.add(timer);
+  }
+
+  private finish(error: Error | null): void {
+    this.timers.forEach((timer) => clearTimeout(timer));
+    this.timers.clear();
+    this.sockets.forEach((socket) => this.closeSocket(socket));
+    if (error) {
+      this.settle?.reject(error);
+    } else {
+      this.settle?.resolve(Array.from(this.devices.values()));
+    }
+    this.settle = null;
+  }
+
+  private closeSocket(socket: Socket): void {
+    this.sockets.delete(socket);
+    try {
+      socket.close();
+    } catch (_error) {
+      // Already closed.
+    }
+  }
+
+  private probeInterface(address: string | undefined, messages: Buffer[]): void {
+    const socket = mDgram.createSocket('udp4');
+    this.sockets.add(socket);
+    // This listener stays: an 'error' event without one would crash the server.
+    // An interface may be down or have no route, so carry on with the others.
+    socket.on('error', (error: Error) => {
+      this.closeSocket(socket);
+      if (this.sockets.size === 0) {
+        this.finish(error);
+      }
+    });
+    socket.on('message', (message: Buffer, remote?: RemoteInfo) => {
+      mSoap.parse(message.toString()).then((result) => {
+        parseProbeMatches(result, remote?.address).forEach((device) => {
+          if (!this.devices.has(device.urn)) {
+            this.devices.set(device.urn, device);
+          }
+        });
+      }).catch(() => {
+        // Anyone can send anything to this port.
+      });
+    });
+    socket.bind(address ? { address } : {}, () => {
+      if (address) {
+        try {
+          socket.setMulticastInterface(address);
+        } catch (_error) {
+          // The address was removed just now; the default interface will do.
+        }
+      }
+      this.send(socket, Array.from({ length: mConfig.retryMax }, () => messages).flat());
+    });
+  }
+
+  private send(socket: Socket, [message, ...remaining]: Buffer[]): void {
+    if (!message || !this.sockets.has(socket)) {
+      return;
+    }
+    // Failures are reported by the socket's 'error' event.
+    socket.send(message, 0, message.length, mConfig.port, mConfig.multicastAddress);
+    this.after(mConfig.interval, () => this.send(socket, remaining));
+  }
 }
 
 class Onvif {
-  public OnvifDevice: OnvifDeviceConstructor;
-  private _OnvifSoap: OnvifSoapLike;
-  private _MULTICAST_ADDRESS = '239.255.255.250';
-  private _PORT = 3702;
-  private _udp: Socket | null = null;
-  private _devices: Record<string, OnvifDiscoveryDevice> = {};
-  private _DISCOVERY_INTERVAL = 150;
-  private _DISCOVERY_RETRY_MAX = 3;
-  private _DISCOVERY_WAIT = 3000;
-  private _discovery_interval_timer: NodeJS.Timeout | null = null;
-  private _discovery_wait_timer: NodeJS.Timeout | null = null;
-  private _probeInProgress = false;
-  private _uuid = '';
+  public readonly OnvifDevice = OnvifDevice;
+  public readonly getProbeAddresses = getProbeAddresses;
+  public readonly parseProbeMatches = parseProbeMatches;
+  private probe: Probe | null = null;
 
-  constructor() {
-    this.OnvifDevice = require('./modules/device') as OnvifDeviceConstructor;
-    this._OnvifSoap = require('./modules/soap') as OnvifSoapLike;
-  }
-
-  /* ------------------------------------------------------------------
-  * Method: startDiscovery(callback)
-  * [Caution]
-  *   This method has been depricated.
-  *   Use the startProbe() method instead of this method.
-  * ---------------------------------------------------------------- */
-  public startDiscovery(callback: DiscoveryCallback): void {
-    this.startProbe().then((list) => {
-      const execCallback = () => {
-        const device = list.shift();
-        if (device) {
-          callback(device);
-          setTimeout(() => {
-            execCallback();
-          }, 100);
-        }
-      };
-      execCallback();
-    }).catch((error: Error) => {
-      callback(error);
-    });
-  }
-
-  public startProbe(ipAddress?: string): Promise<OnvifDiscoveryDevice[]>;
-  public startProbe(callback?: NodeStyleCallback<OnvifDiscoveryDevice[]>): void;
-  public startProbe(
-    ipAddressOrCallback?: string | NodeStyleCallback<OnvifDiscoveryDevice[]>,
-    callback?: NodeStyleCallback<OnvifDiscoveryDevice[]>
-  ): Promise<OnvifDiscoveryDevice[]> | void {
-    const ipAddress = typeof ipAddressOrCallback === 'string' ? ipAddressOrCallback : undefined;
-    const nodeCallback = typeof ipAddressOrCallback === 'function' ? ipAddressOrCallback : callback;
-
-    const promise = new Promise<OnvifDiscoveryDevice[]>((resolve, reject) => {
-      if (this._probeInProgress) {
-        reject(new Error('Discovery already in progress'));
-        return;
-      }
-      this._probeInProgress = true;
-
-      this._devices = {};
-      this._udp = mDgram.createSocket('udp4');
-
-      this._udp.once('error', (error: Error) => {
-        void this.stopProbe().catch(() => undefined).then(() => reject(error));
-      });
-
-      this._udp.on('message', (buf: Buffer) => {
-        this._OnvifSoap.parse(buf.toString()).then((result) => {
-          const probeList = this._parseProbeMatches(result);
-          probeList.forEach((probe) => {
-            if (!this._devices[probe.urn]) {
-              this._devices[probe.urn] = probe;
-            }
-          });
-        }).catch(() => {
-          // Do nothing.
-        });
-      });
-
-      this._udp.bind(() => {
-        const udp = this._udp;
-        if (!udp) {
-          reject(new Error('Discovery socket was not initialized.'));
-          return;
-        }
-
-        if (ipAddress !== undefined) {
-          try {
-            udp.setMulticastInterface(ipAddress);
-          } catch (_error) {
-            // Invalid multicast interface address; discovery continues without it
-          }
-        }
-        this._sendProbe().catch((error: Error) => {
-          void this.stopProbe().catch(() => undefined).then(() => reject(error));
-        });
-
-        this._discovery_wait_timer = setTimeout(() => {
-          this.stopProbe().then(() => {
-            resolve(Object.keys(this._devices).map((urn) => this._devices[urn]));
-          }).catch((error: Error) => {
-            reject(error);
-          });
-        }, this._DISCOVERY_WAIT);
-      });
-    });
-
-    if (nodeCallback) {
-      promise.then((deviceList) => {
-        nodeCallback(null, deviceList);
-      }).catch((error: Error) => {
-        nodeCallback(error);
-      });
-    } else {
-      return promise;
+  /**
+   * Searches for cameras on every network interface, or only on the one with the
+   * given address. A search that is already in progress is shared.
+   */
+  public startProbe(ipAddress?: string): Promise<OnvifDiscoveryDevice[]> {
+    if (this.probe) {
+      return this.probe.result;
     }
-  }
-
-  private _isValidCallback(callback: unknown): boolean {
-    return typeof callback === 'function';
-  }
-
-  private _execCallback<TResult>(
-    callback: NodeStyleCallback<TResult> | VoidCallback | undefined,
-    arg1: Error | null,
-    arg2?: TResult
-  ): void {
-    const cb = callback;
-    if (cb) {
-      cb(arg1, arg2);
-    }
-  }
-
-  private _parseProbeMatchRecord(probeMatch: UnknownRecord): OnvifDiscoveryDevice | null {
-    const endpointReference = toRecord(probeMatch['EndpointReference']);
-    const urn = toStringValue(endpointReference?.['Address']);
-    const xaddrs = toStringList(probeMatch['XAddrs']);
-    const scopes = toStringList(probeMatch['Scopes']);
-    const types = toStringList(probeMatch['Types']);
-
-    if (!urn || xaddrs.length === 0 || scopes.length === 0) {
-      return null;
-    }
-
-    let name = '';
-    let hardware = '';
-    let location = '';
-
-    scopes.forEach((scope) => {
-      if(scope.indexOf('onvif://www.onvif.org/hardware/') === 0) {
-        hardware = scope.split('/').pop() || '';
-      } else if(scope.indexOf('onvif://www.onvif.org/location/') === 0) {
-        location = scope.split('/').pop() || '';
-      } else if(scope.indexOf('onvif://www.onvif.org/name/') === 0) {
-        name = (scope.split('/').pop() || '').replace(/_/g, ' ');
+    const probe = new Probe(getProbeAddresses(ipAddress));
+    this.probe = probe;
+    return probe.result.finally(() => {
+      if (this.probe === probe) {
+        this.probe = null;
       }
     });
-
-    return {
-      urn,
-      name,
-      hardware,
-      location,
-      types,
-      xaddrs,
-      scopes
-    };
   }
 
-  private _parseProbeMatches(result: UnknownRecord): OnvifDiscoveryDevice[] {
-    const probeMatches = toRecord(toRecord(result['Body'])?.['ProbeMatches']);
-    const rawProbeMatch = probeMatches?.['ProbeMatch'];
-    const probeMatchList = Array.isArray(rawProbeMatch)
-      ? rawProbeMatch.map((value) => toRecord(value)).filter((value): value is UnknownRecord => value !== null)
-      : (() => {
-        const probeMatch = toRecord(rawProbeMatch);
-        return probeMatch ? [probeMatch] : [];
-      })();
-
-    return probeMatchList
-      .map((probeMatch) => this._parseProbeMatchRecord(probeMatch))
-      .filter((probe): probe is OnvifDiscoveryDevice => probe !== null);
-  }
-
-  private _sendProbe(): Promise<void> {
-    let soapTemplate = '';
-    soapTemplate += '<?xml version="1.0" encoding="UTF-8"?>';
-    soapTemplate += '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing">';
-    soapTemplate += '  <s:Header>';
-    soapTemplate += '    <a:Action s:mustUnderstand="1">http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</a:Action>';
-    soapTemplate += '    <a:MessageID>uuid:__uuid__</a:MessageID>';
-    soapTemplate += '    <a:ReplyTo>';
-    soapTemplate += '      <a:Address>http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address>';
-    soapTemplate += '    </a:ReplyTo>';
-    soapTemplate += '    <a:To s:mustUnderstand="1">urn:schemas-xmlsoap-org:ws:2005:04:discovery</a:To>';
-    soapTemplate += '  </s:Header>';
-    soapTemplate += '  <s:Body>';
-    soapTemplate += '    <Probe xmlns="http://schemas.xmlsoap.org/ws/2005/04/discovery">';
-    soapTemplate += '      <d:Types xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dp0="http://www.onvif.org/ver10/network/wsdl">dp0:__type__</d:Types>';
-    soapTemplate += '    </Probe>';
-    soapTemplate += '  </s:Body>';
-    soapTemplate += '</s:Envelope>';
-    soapTemplate = soapTemplate.replace(/>\s+</g, '><');
-    soapTemplate = soapTemplate.replace(/\s+/g, ' ');
-
-    const soapSet: string[] = [];
-    ['NetworkVideoTransmitter', 'Device', 'NetworkVideoDisplay'].forEach((type) => {
-      let soap = soapTemplate;
-      soap = soap.replace('__type__', type);
-      soap = soap.replace('__uuid__', this._createUuidV4());
-      soapSet.push(soap);
-    });
-
-    const soapList: string[] = [];
-    for(let i = 0; i < this._DISCOVERY_RETRY_MAX; i++) {
-      soapSet.forEach((soap) => {
-        soapList.push(soap);
-      });
-    }
-
-    return new Promise<void>((resolve, reject) => {
-      if (!this._udp) {
-        reject(new Error('No UDP connection is available. The init() method might not be called yet.'));
-        return;
-      }
-
-      const send = () => {
-        const udp = this._udp;
-        if (!udp) {
-          resolve();
-          return;
-        }
-
-        const soap = soapList.shift();
-        if (!soap) {
-          resolve();
-          return;
-        }
-
-        const buf = Buffer.from(soap, 'utf8');
-        try {
-          udp.send(buf, 0, buf.length, this._PORT, this._MULTICAST_ADDRESS, () => {
-            this._discovery_interval_timer = setTimeout(() => {
-              send();
-            }, this._DISCOVERY_INTERVAL);
-          });
-        } catch (_error) {
-          resolve();
-        }
-      };
-
-      send();
-    });
-  }
-
-  private _createUuidV4(): string {
-    const chars = mCrypto.randomBytes(16).toString('hex').toLowerCase().split('');
-    chars[12] = '4';
-    chars[16] = (parseInt(chars[16], 16) & 3 | 8).toString(16);
-    const matched = chars.join('').match(/^(.{8})(.{4})(.{4})(.{4})(.{12})/);
-    const uuid = matched
-      ? [matched[1], matched[2], matched[3], matched[4], matched[5]].join('-')
-      : '';
-    this._uuid = uuid;
-    return uuid;
-  }
-
-  /* ------------------------------------------------------------------
-  * Method: stopDiscovery([callback])
-  * [Caution]
-  *   This method has been depricated.
-  *   Use the stopProbe() method instead of this method.
-  * ---------------------------------------------------------------- */
-  public stopDiscovery(callback?: VoidCallback): void {
-    this.stopProbe().then(() => {
-      this._execCallback(callback, null);
-    }).catch((error: Error) => {
-      this._execCallback(callback, error);
-    });
-  }
-
-  public stopProbe(): Promise<void>;
-  public stopProbe(callback?: VoidCallback): void;
-  public stopProbe(callback?: VoidCallback): Promise<void> | void {
-    if(this._discovery_interval_timer !== null) {
-      clearTimeout(this._discovery_interval_timer);
-      this._discovery_interval_timer = null;
-    }
-    if(this._discovery_wait_timer !== null) {
-      clearTimeout(this._discovery_wait_timer);
-      this._discovery_wait_timer = null;
-    }
-
-    const promise = new Promise<void>((resolve) => {
-      const udp = this._udp;
-      if(udp) {
-        try {
-          udp.close(() => {
-            try {
-              udp.unref();
-            } catch (_error) {
-              // Ignore unref errors
-            }
-            this._udp = null;
-            this._probeInProgress = false;
-            resolve();
-          });
-        } catch (_error) {
-          this._udp = null;
-          this._probeInProgress = false;
-          resolve();
-        }
-      } else {
-        this._probeInProgress = false;
-        resolve();
-      }
-    });
-
-    if(callback) {
-      promise.then(() => {
-        callback(null);
-      }).catch((error: Error) => {
-        callback(error);
-      });
-    } else {
-      return promise;
-    }
+  /** Cancels the search in progress, if any. */
+  public stopProbe(): void {
+    this.probe?.cancel();
+    this.probe = null;
   }
 }
 

@@ -71,11 +71,22 @@ describe('Validation utilities', () => {
       expect(validateDeviceAddress('192.168.1.100')).toBe('192.168.1.100');
     });
 
+    test.each([
+      '192.168.1.100:8080', 'camera.local', 'camera.local.', 'camera', 'cam_1-a.local:8080', 'fe80::1', '[fe80::1]', '[fe80::1]:8080', 'fe80::1%eth0'
+    ])('should accept %s', (address) => {
+      expect(validateDeviceAddress(address)).toBe(address);
+    });
+
+    test.each([
+      '256.1.1.1', '1.2.3', '1.2.3.4.5', 'not an address', 'a..b', 'http://camera.local/', 'camera.local/x', '<script>', 'a'.repeat(300), '[camera.local]'
+    ])('should reject %s', (address) => {
+      expect(() => validateDeviceAddress(address)).toThrow('Invalid device address format');
+    });
+
     test('should throw ValidationError for invalid addresses', () => {
       expect(() => validateDeviceAddress()).toThrow(ValidationError);
       expect(() => validateDeviceAddress('')).toThrow('Device address is required');
       expect(() => validateDeviceAddress(123)).toThrow('Device address must be a string');
-      expect(() => validateDeviceAddress('invalid')).toThrow('Invalid IP address format');
     });
   });
 

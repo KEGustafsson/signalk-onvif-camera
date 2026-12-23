@@ -33,6 +33,7 @@ interface PtzVector {
 interface ContinuousMoveParams extends ProfileTokenParams {
   Velocity?: PtzVector;
   Timeout?: number;
+  IncludeZoom?: boolean;
 }
 
 interface AbsoluteMoveParams extends ProfileTokenParams {
@@ -92,6 +93,12 @@ interface OnvifServicePtzConstructor {
   prototype: OnvifServicePtzState;
 }
 
+// Serializes a tt:PTZSpeed. A single number applies to every axis.
+function createSpeedXml(speed: number | PtzVector): string {
+  const { x = 0, y = 0, z = 0 } = typeof speed === 'number' ? { x: speed, y: speed, z: speed } : speed;
+  return `<tptz:Speed><tt:PanTilt x="${Number(x)}" y="${Number(y)}"/><tt:Zoom x="${Number(z)}"/></tptz:Speed>`;
+}
+
 /* ------------------------------------------------------------------
 * Constructor: OnvifServicePtz(params)
 * - params:
@@ -123,7 +130,7 @@ const OnvifServicePtz = function (this: OnvifServicePtzState, params: ServiceMod
   }
 
   if('user' in params) {
-    if((err_msg = mOnvifSoap.isInvalidValue(params['user'], 'string', true))) {
+    if((err_msg = mOnvifSoap.isInvalidCredential(params['user']))) {
       throw new Error('The "user" property was invalid: ' + err_msg);
     } else {
       this.user = params['user'] || '';
@@ -131,7 +138,7 @@ const OnvifServicePtz = function (this: OnvifServicePtzState, params: ServiceMod
   }
 
   if('pass' in params) {
-    if((err_msg = mOnvifSoap.isInvalidValue(params['pass'], 'string', true))) {
+    if((err_msg = mOnvifSoap.isInvalidCredential(params['pass']))) {
       throw new Error('The "pass" property was invalid: ' + err_msg);
     } else {
       this.pass = params['pass'] || '';
@@ -140,8 +147,8 @@ const OnvifServicePtz = function (this: OnvifServicePtzState, params: ServiceMod
 
   this.oxaddr = new URL(this.xaddr);
   if(this.user) {
-    this.oxaddr.username = this.user;
-    this.oxaddr.password = this.pass;
+    this.oxaddr.username = encodeURIComponent(this.user);
+    this.oxaddr.password = encodeURIComponent(this.pass);
   }
 
   this.time_diff = params['time_diff'] || 0;
@@ -171,8 +178,8 @@ OnvifServicePtz.prototype.setAuth = function (user, pass) {
   this.user = user || '';
   this.pass = pass || '';
   if(this.user) {
-    this.oxaddr.username = this.user;
-    this.oxaddr.password = this.pass;
+    this.oxaddr.username = encodeURIComponent(this.user);
+    this.oxaddr.password = encodeURIComponent(this.pass);
   } else {
     this.oxaddr.username = '';
     this.oxaddr.password = '';
@@ -417,6 +424,8 @@ OnvifServicePtz.prototype.getStatus = function (params, callback) {
 *     - y          | Float   | required |
 *     - x          | Float   | required |
 *   - Timeout      | Integer | optional | timeout (seconds)
+*   - IncludeZoom  | Boolean | optional | send the zoom speed even when it is 0.
+*                                         An axis that is not sent keeps moving.
 *
 * {
 *   'ProfileToken': 'Profile1',
@@ -465,7 +474,7 @@ OnvifServicePtz.prototype.continuousMove = function (params, callback) {
     soap_body +=   '<tptz:ProfileToken>' + mOnvifSoap.escapeXml(params['ProfileToken']) + '</tptz:ProfileToken>';
     soap_body +=   '<tptz:Velocity>';
     soap_body +=     '<tt:PanTilt x="' + velocity['x'] + '" y="' + velocity['y'] + '"></tt:PanTilt>';
-    if(velocity['z']) {
+    if(velocity['z'] || params['IncludeZoom']) {
       soap_body +=     '<tt:Zoom x="' + velocity['z'] + '"></tt:Zoom>';
     }
     soap_body +=   '</tptz:Velocity>';
@@ -646,6 +655,9 @@ OnvifServicePtz.prototype.relativeMove = function (params, callback) {
     soap_body +=     '<tt:PanTilt x="' + params['Translation']['x'] + '" y="' + params['Translation']['y'] + '"/>';
     soap_body +=     '<tt:Zoom x="' + params['Translation']['z'] + '"/>';
     soap_body +=   '</tptz:Translation>';
+    if(params['Speed']) {
+      soap_body += createSpeedXml(params['Speed']);
+    }
     soap_body += '</tptz:RelativeMove>';
     const soap = this._createRequestSoap(soap_body);
 
@@ -739,7 +751,7 @@ OnvifServicePtz.prototype.stop = function (params, callback) {
 * Method: gotoHomePosition(params[, callback])
 * - params:
 *   - ProfileToken | String | required |
-*   - Speed        | Float  | optional |
+*   - Speed        | Float  | optional | 0.0 to 1.0; the camera's default when omitted
 *
 * {
 *   'ProfileToken': 'Profile1',
@@ -759,7 +771,7 @@ OnvifServicePtz.prototype.gotoHomePosition = function (params, callback) {
       return;
     }
 
-    if('Speed' in params) {
+    if(params['Speed'] !== undefined) {
       if((err_msg = mOnvifSoap.isInvalidValue(params['Speed'], 'float'))) {
         reject(new Error('The "Speed" property was invalid: ' + err_msg));
         return;
@@ -769,8 +781,8 @@ OnvifServicePtz.prototype.gotoHomePosition = function (params, callback) {
     let soap_body = '';
     soap_body += '<tptz:GotoHomePosition>';
     soap_body +=   '<tptz:ProfileToken>' + mOnvifSoap.escapeXml(params['ProfileToken']) + '</tptz:ProfileToken>';
-    if('Speed' in params) {
-      soap_body += '<tptz:Speed>' + params['Speed'] + '</tptz:Speed>';
+    if(params['Speed'] !== undefined) {
+      soap_body += createSpeedXml(params['Speed']);
     }
     soap_body += '</tptz:GotoHomePosition>';
     const soap = this._createRequestSoap(soap_body);
@@ -1092,4 +1104,3 @@ OnvifServicePtz.prototype.removePreset = function (params, callback) {
 };
 
 module.exports = OnvifServicePtz;
-

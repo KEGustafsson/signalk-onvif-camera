@@ -8,13 +8,10 @@
 'use strict';
 
 import { EventEmitter } from 'events';
-import type { IncomingMessage } from 'http';
 import type {
   DeviceInformation,
   DeviceServices,
-  HttpAuthRequestOptions,
   NodeStyleCallback,
-  OnvifHttpAuthLike,
   ProfileInfo,
   SnapshotResponse,
   SoapCommandResult,
@@ -22,7 +19,7 @@ import type {
   VoidCallback
 } from '../types';
 
-const mConfig = require('../config/defaults') as { snapshot: { maxSize: number; timeout: number } };
+const mConfig = require('../config/defaults') as { snapshot: { maxSize: number; timeout: number; deadline: number } };
 const mUtil = require('util') as typeof import('util');
 
 type DeviceServiceInstance = DeviceServices['device'];
@@ -41,11 +38,13 @@ const mOnvifServiceDevice = require('./service-device') as ServiceConstructor<De
 const mOnvifServiceMedia = require('./service-media') as ServiceConstructor<MediaServiceInstance>;
 const mOnvifServicePtz = require('./service-ptz') as ServiceConstructor<PtzServiceInstance>;
 const mOnvifServiceEvents = require('./service-events') as ServiceConstructor<EventsServiceInstance>;
-const mOnvifHttpAuth = require('./http-auth') as OnvifHttpAuthLike;
+const { httpRequest, UnauthorizedError } = require('./http-client') as typeof import('./http-client');
+const { detectImageType } = require('../utils/image-type') as typeof import('../utils/image-type');
 
 interface OnvifDeviceParams {
   address?: string;
   xaddr?: string;
+  keepAddr?: boolean;
   user?: string;
   pass?: string;
 }
@@ -60,6 +59,8 @@ interface SpeedVector {
 interface PtzMoveParams extends UnknownRecord {
   speed?: SpeedVector;
   timeout?: number;
+  profileToken?: string;
+  includeZoom?: boolean;
 }
 
 interface OnvifDeviceState extends EventEmitter {
@@ -75,7 +76,7 @@ interface OnvifDeviceState extends EventEmitter {
   services: DeviceServices;
   profile_list: ProfileInfo[];
   current_profile: ProfileInfo | null;
-  ptz_moving: boolean;
+  internal_port: number;
   _isValidCallback(callback: unknown): boolean;
   _execCallback<TResult>(callback: NodeStyleCallback<TResult> | undefined, arg1: Error | null, arg2?: TResult): void;
   getInformation(): DeviceInformation | null;
@@ -87,7 +88,9 @@ interface OnvifDeviceState extends EventEmitter {
   fetchSnapshot(callback?: NodeStyleCallback<SnapshotResponse>): Promise<SnapshotResponse> | void;
   fetchSnapshotForProfile(index: number | string, callback?: NodeStyleCallback<SnapshotResponse>): Promise<SnapshotResponse> | void;
   ptzMove(params: PtzMoveParams, callback?: VoidCallback): Promise<void> | void;
-  ptzStop(callback?: NodeStyleCallback<SoapCommandResult>): Promise<SoapCommandResult> | void;
+  ptzStop(callback?: NodeStyleCallback<SoapCommandResult>, profileToken?: string): Promise<SoapCommandResult> | void;
+  ptzHome(speed?: number, callback?: VoidCallback): Promise<void> | void;
+  _getPtz(): { service: PtzServiceInstance; profileToken: string };
   setAuth(user?: string, pass?: string): void;
   init(callback?: NodeStyleCallback<DeviceInformation | null>): Promise<DeviceInformation | null> | void;
   _getSystemDateAndTime(): Promise<void>;
@@ -96,6 +99,7 @@ interface OnvifDeviceState extends EventEmitter {
   _mediaGetProfiles(): Promise<void>;
   _mediaGetStreamURI(): Promise<void>;
   _mediaGetSnapshotUri(): Promise<void>;
+  _translateUri(directUri: string): string;
   _getXaddr(directXaddr: string): string;
   _getUri(directUri: unknown): string;
   _getSnapshotUri(directUri: unknown): string;
@@ -131,22 +135,8 @@ function unwrapTextValue(value: unknown): string {
   return record && typeof record['_'] === 'string' ? record['_'] : '';
 }
 
-function getRequestPort(protocol: string, port: string): number {
-  const parsedPort = parseInt(port, 10);
-  if(Number.isFinite(parsedPort)) {
-    return parsedPort;
-  }
-  return protocol === 'https:' ? 443 : 80;
-}
-
-function rewriteUriHost(address: string, directUri: string): string {
-  try {
-    const uri = new URL(directUri);
-    uri.hostname = address;
-    return uri.toString();
-  } catch (_error) {
-    return directUri;
-  }
+function getEffectivePort(url: URL): number {
+  return Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
 }
 
 function resolveProfile(profileList: ProfileInfo[], indexOrToken: number | string): ProfileInfo | null {
@@ -217,7 +207,7 @@ function parseVideoEncoderConfiguration(value: unknown): ProfileInfo['video']['e
   const meta = toRecord(config?.['$']);
   const resolution = toRecord(config?.['Resolution']);
   const rateControl = toRecord(config?.['RateControl']);
-  if(!config || !meta || !resolution || !rateControl) {
+  if(!config || !meta || !resolution) {
     return null;
   }
   return {
@@ -228,8 +218,8 @@ function parseVideoEncoderConfiguration(value: unknown): ProfileInfo['video']['e
       height: toInteger(resolution['Height'])
     },
     quality: toInteger(config['Quality']),
-    framerate: toInteger(rateControl['FrameRateLimit']),
-    bitrate: toInteger(rateControl['BitrateLimit']),
+    framerate: toInteger(rateControl?.['FrameRateLimit']),
+    bitrate: toInteger(rateControl?.['BitrateLimit']),
     encoding: toStringValue(config['Encoding'])
   };
 }
@@ -288,102 +278,47 @@ function applyPtzConfiguration(profile: ProfileInfo, value: unknown): void {
   }
 }
 
+async function downloadSnapshot(profile: ProfileInfo, user: string, pass: string): Promise<SnapshotResponse> {
+  if (!profile.snapshot) {
+    throw new Error('The device does not support snapshot or you have not authorized by the device.');
+  }
+
+  const response = await httpRequest({
+    url: new URL(profile.snapshot),
+    user,
+    pass,
+    timeout: mConfig.snapshot.timeout,
+    deadline: mConfig.snapshot.deadline,
+    maxSize: mConfig.snapshot.maxSize,
+    allowBasicAuth: true
+  });
+  if (response.statusCode !== 200) {
+    const message = `${response.statusCode} ${response.statusMessage}`;
+    throw response.statusCode === 401 ? new UnauthorizedError(message) : new Error(message);
+  }
+
+  const contentType = detectImageType(response.body);
+  if (!contentType) {
+    throw new Error('The camera did not return an image (' + (response.headers['content-type'] || 'unknown type') + ')');
+  }
+  return { headers: { 'content-type': contentType }, body: response.body };
+}
+
 function requestSnapshot(
   profile: ProfileInfo,
   user: string,
   pass: string,
   callback?: NodeStyleCallback<SnapshotResponse>
 ): Promise<SnapshotResponse> | void {
-  const promise = new Promise<SnapshotResponse>((resolve, reject) => {
-    if (!profile.snapshot) {
-      reject(new Error('The device does not support snapshot or you have not authorized by the device.'));
-      return;
-    }
-
-    const ourl = new URL(profile.snapshot);
-    const options: HttpAuthRequestOptions = {
-      protocol: ourl.protocol,
-      auth: user + ':' + pass,
-      hostname: ourl.hostname,
-      port: getRequestPort(ourl.protocol, ourl.port),
-      path: ourl.pathname + ourl.search,
-      method: 'GET',
-      timeout: mConfig.snapshot.timeout
-    };
-
-    let settled = false;
-    const resolveOnce = (result: SnapshotResponse): void => {
-      if (!settled) {
-        settled = true;
-        resolve(result);
-      }
-    };
-    const rejectOnce = (error: Error): void => {
-      if (!settled) {
-        settled = true;
-        reject(error);
-      }
-    };
-
-    const req = mOnvifHttpAuth.request(options, (res: IncomingMessage) => {
-      const bufferList: Buffer[] = [];
-      let bufferSize = 0;
-      const maxSize = mConfig.snapshot.maxSize;
-
-      res.on('data', (buf: Buffer) => {
-        bufferSize += buf.length;
-        if (bufferSize > maxSize) {
-          res.destroy(new Error('Snapshot size limit exceeded (' + maxSize + ' bytes)'));
-          return;
-        }
-        bufferList.push(buf);
-      });
-
-      res.on('error', (error: Error) => {
-        rejectOnce(error);
-      });
-
-      res.on('aborted', () => {
-        rejectOnce(new Error('Snapshot response was aborted.'));
-      });
-
-      res.on('end', () => {
-        if (res.statusCode === 200) {
-          const buffer = Buffer.concat(bufferList);
-          const contentTypeHeader = res.headers['content-type'];
-          const contentType = Array.isArray(contentTypeHeader)
-            ? (contentTypeHeader[0] || 'image/jpeg')
-            : (contentTypeHeader || 'image/jpeg');
-
-          if (contentType.match(/image\//)) {
-            resolveOnce({ headers: res.headers, body: buffer });
-          } else if (contentType.match(/^text\//)) {
-            rejectOnce(new Error(buffer.toString()));
-          } else {
-            rejectOnce(new Error('Unexpected data: ' + contentType));
-          }
-        } else {
-          rejectOnce(new Error(String(res.statusCode) + ' ' + (res.statusMessage || '')));
-        }
-      });
-    });
-
-    req.on('error', (error: Error) => {
-      rejectOnce(error);
-    });
-    req.end();
-  });
-
-  const cb = callback;
-  if (cb) {
-    promise.then((res) => {
-      cb(null, res);
-    }).catch((error: Error) => {
-      cb(error);
-    });
-  } else {
+  const promise = downloadSnapshot(profile, user, pass);
+  if (!callback) {
     return promise;
   }
+  promise.then((res) => {
+    callback(null, res);
+  }).catch((error: Error) => {
+    callback(error);
+  });
 }
 
 /* ------------------------------------------------------------------
@@ -394,6 +329,8 @@ function requestSnapshot(
 *    - xaddr   : URL of the entry point for the device management service
 *                (Required if the `address' is not specified)
 *                If the `xaddr` is specified, the `address` is ignored.
+*    - keepAddr: Use the host of the `xaddr` for every service, whatever
+*                host the device itself reports (Optional)
 *    - user  : User name (Optional)
 *    - pass  : Password (Optional)
 * ---------------------------------------------------------------- */
@@ -413,6 +350,7 @@ function OnvifDevice(this: OnvifDeviceState, params: OnvifDeviceParams) {
     this.xaddr = params['xaddr'];
     const ourl = new URL(this.xaddr);
     this.address = ourl.hostname;
+    this.keepAddr = params['keepAddr'] === true;
   } else if (typeof params['address'] === 'string') {
     this.keepAddr = true;
     this.address = params['address'];
@@ -440,7 +378,7 @@ function OnvifDevice(this: OnvifDeviceState, params: OnvifDeviceParams) {
   };
   this.profile_list = [];
   this.current_profile = null;
-  this.ptz_moving = false;
+  this.internal_port = 80;
 
   EventEmitter.call(this);
 }
@@ -552,6 +490,17 @@ OnvifDevice.prototype.fetchSnapshotForProfile = function (
   return requestSnapshot(profile, this.user, this.pass, callback);
 };
 
+// The PTZ service and the profile to use it with.
+OnvifDevice.prototype._getPtz = function (this: OnvifDeviceState) {
+  if (!this.current_profile) {
+    throw new Error('No media profile is selected.');
+  }
+  if (!this.services.ptz) {
+    throw new Error('The device does not support PTZ.');
+  }
+  return { service: this.services.ptz, profileToken: this.current_profile.token };
+};
+
 /* ------------------------------------------------------------------
 * Method: ptzMove(params[, callback])
 * - params:
@@ -559,91 +508,82 @@ OnvifDevice.prototype.fetchSnapshotForProfile = function (
 *     - x     | Float   | required | speed for pan (in the range of -1.0 to 1.0)
 *     - y     | Float   | required | speed for tilt (in the range of -1.0 to 1.0)
 *     - z     | Float   | required | speed for zoom (in the range of -1.0 to 1.0)
-*   - timeout | Integer | optional | seconds (Default 1)
+*   - timeout | Float   | optional | seconds, rounded up to whole seconds (Default 1)
+*   - profileToken | String  | optional | (Default: the current profile)
+*   - includeZoom  | Boolean | optional | send a zoom speed of 0, ending a zoom
 * ---------------------------------------------------------------- */
 OnvifDevice.prototype.ptzMove = function (this: OnvifDeviceState, params: PtzMoveParams, callback?: VoidCallback) {
-  const promise = new Promise<void>((resolve, reject) => {
-    const currentProfile = this.current_profile;
-    if (!currentProfile) {
-      reject(new Error('No media profile is selected.'));
-      return;
-    }
-
-    const ptzService = this.services.ptz;
-    if (!ptzService) {
-      reject(new Error('The device does not support PTZ.'));
-      return;
-    }
-
-    const speed = params['speed'] || {};
-    const x = speed['x'] || 0;
-    const y = speed['y'] || 0;
-    const z = speed['z'] || 0;
-    const timeout = typeof params['timeout'] === 'number' ? params['timeout'] : 1;
-
-    this.ptz_moving = true;
-    ptzService.continuousMove({
-      ProfileToken: currentProfile.token,
+  const { x = 0, y = 0, z = 0 } = params['speed'] || {};
+  const timeout = typeof params['timeout'] === 'number' ? Math.ceil(params['timeout']) : 1;
+  const move = async (): Promise<void> => {
+    const { service, profileToken } = this._getPtz();
+    await service.continuousMove({
+      ProfileToken: params['profileToken'] ?? profileToken,
       Velocity: { x, y, z },
-      Timeout: timeout
-    }).then(() => {
-      resolve();
-    }).catch((error: Error) => {
-      reject(error);
+      Timeout: timeout,
+      IncludeZoom: params['includeZoom'] === true
     });
-  });
+  };
+  const promise = move();
 
-  const cb = callback;
-  if (cb) {
-    promise.then(() => {
-      cb(null);
-    }).catch((error: Error) => {
-      cb(error);
-    });
-  } else {
+  if (!callback) {
     return promise;
   }
+  promise.then(() => {
+    callback(null);
+  }).catch((error: Error) => {
+    callback(error);
+  });
 };
 
 /* ------------------------------------------------------------------
-* Method: ptzStop([callback])
+* Method: ptzStop([callback[, profileToken]])
+* - profileToken | String | optional | the profile that the movement was started
+*                                      with (Default: the current profile)
 * ---------------------------------------------------------------- */
-OnvifDevice.prototype.ptzStop = function (this: OnvifDeviceState, callback?: NodeStyleCallback<SoapCommandResult>) {
-  const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    const currentProfile = this.current_profile;
-    if (!currentProfile) {
-      reject(new Error('No media profile is selected.'));
-      return;
-    }
-
-    const ptzService = this.services.ptz;
-    if (!ptzService) {
-      reject(new Error('The device does not support PTZ.'));
-      return;
-    }
-
-    this.ptz_moving = false;
-    ptzService.stop({
-      ProfileToken: currentProfile.token,
+OnvifDevice.prototype.ptzStop = function (this: OnvifDeviceState, callback?: NodeStyleCallback<SoapCommandResult>, profileToken?: string) {
+  const stop = async (): Promise<SoapCommandResult> => {
+    const ptz = this._getPtz();
+    return ptz.service.stop({
+      ProfileToken: profileToken ?? ptz.profileToken,
       PanTilt: true,
       Zoom: true
-    }).then((result) => {
-      resolve(result);
-    }).catch((error: Error) => {
-      reject(error);
     });
-  });
+  };
+  const promise = stop();
 
-  const cb = callback;
-  if (cb) {
-    promise.then((res) => {
-      cb(null, res);
-    }).catch((error: Error) => {
-      cb(error);
-    });
-  } else {
+  if (!callback) {
     return promise;
   }
+  promise.then((res) => {
+    callback(null, res);
+  }).catch((error: Error) => {
+    callback(error);
+  });
+};
+
+/* ------------------------------------------------------------------
+* Method: ptzHome([speed[, callback]])
+* - speed | Float | optional | 0.0 to 1.0 (Default: chosen by the camera)
+* ---------------------------------------------------------------- */
+OnvifDevice.prototype.ptzHome = function (this: OnvifDeviceState, speed?: number, callback?: VoidCallback) {
+  const goHome = async (): Promise<void> => {
+    const { service, profileToken } = this._getPtz();
+    await service.gotoHomePosition({
+      ProfileToken: profileToken,
+      ...(speed === undefined ? {} : { Speed: speed })
+    });
+  };
+  const promise = goHome();
+
+  if (!callback) {
+    return promise;
+  }
+  promise.then(() => {
+    callback(null);
+  }).catch((error: Error) => {
+    callback(error);
+  });
 };
 
 /* ------------------------------------------------------------------
@@ -715,7 +655,7 @@ OnvifDevice.prototype._getCapabilities = function (this: OnvifDeviceState) {
     this.services.device.getCapabilities((error, result) => {
       this.lastResponse = result || null;
       if (error || !result) {
-        reject(new Error('Failed to initialize the device: ' + (error ? error.toString() : 'Unknown error')));
+        reject(new Error('Failed to initialize the device: ' + (error ? error.message : 'Unknown error'), { cause: error }));
         return;
       }
 
@@ -723,6 +663,12 @@ OnvifDevice.prototype._getCapabilities = function (this: OnvifDeviceState) {
       if (!capabilities) {
         reject(new Error('Failed to initialize the device: No capabilities were found.'));
         return;
+      }
+
+      try {
+        this.internal_port = getEffectivePort(new URL(toStringValue(toRecord(capabilities['Device'])?.['XAddr'])));
+      } catch (_error) {
+        // Not reported; keep assuming the default port.
       }
 
       const events = toRecord(capabilities['Events']);
@@ -768,7 +714,7 @@ OnvifDevice.prototype._getDeviceInformation = function (this: OnvifDeviceState) 
   return new Promise<void>((resolve, reject) => {
     this.services.device.getDeviceInformation((error, result) => {
       if (error || !result) {
-        reject(new Error('Failed to initialize the device: ' + (error ? error.toString() : 'Unknown error')));
+        reject(new Error('Failed to initialize the device: ' + (error ? error.message : 'Unknown error'), { cause: error }));
         return;
       }
 
@@ -791,7 +737,7 @@ OnvifDevice.prototype._mediaGetProfiles = function (this: OnvifDeviceState) {
     mediaService.getProfiles((error, result) => {
       this.lastResponse = result || null;
       if (error || !result) {
-        reject(new Error('Failed to initialize the device: ' + (error ? error.toString() : 'Unknown error')));
+        reject(new Error('Failed to initialize the device: ' + (error ? error.message : 'Unknown error'), { cause: error }));
         return;
       }
 
@@ -936,27 +882,37 @@ OnvifDevice.prototype._mediaGetSnapshotUri = function (this: OnvifDeviceState) {
   });
 };
 
-OnvifDevice.prototype._getXaddr = function (this: OnvifDeviceState, directXaddr: string) {
+// Makes a URL that the device reports usable through the address the device was
+// reached at, which the device itself may not know, e.g. behind a VPN or a router
+// with port forwarding. The port is translated only for services that share the
+// port of the device service: where other ports lead to is unknown.
+OnvifDevice.prototype._translateUri = function (this: OnvifDeviceState, directUri: string) {
   if (!this.keepAddr) {
-    return directXaddr;
+    return directUri;
   }
-  return rewriteUriHost(this.address, directXaddr);
+  try {
+    const uri = new URL(directUri);
+    if (/^https?:$/.test(uri.protocol) && getEffectivePort(uri) === this.internal_port) {
+      uri.protocol = this.oxaddr.protocol;
+      uri.port = this.oxaddr.port;
+    }
+    uri.hostname = this.oxaddr.hostname;
+    return uri.toString();
+  } catch (_error) {
+    return directUri;
+  }
+};
+
+OnvifDevice.prototype._getXaddr = function (this: OnvifDeviceState, directXaddr: string) {
+  return this._translateUri(directXaddr);
 };
 
 OnvifDevice.prototype._getUri = function (this: OnvifDeviceState, directUri: unknown) {
-  const resolvedDirectUri = unwrapTextValue(directUri);
-  if (!this.keepAddr) {
-    return resolvedDirectUri;
-  }
-  return rewriteUriHost(this.address, resolvedDirectUri);
+  return this._translateUri(unwrapTextValue(directUri));
 };
 
 OnvifDevice.prototype._getSnapshotUri = function (this: OnvifDeviceState, directUri: unknown) {
-  const resolvedDirectUri = unwrapTextValue(directUri);
-  if (!this.keepAddr) {
-    return resolvedDirectUri;
-  }
-  return rewriteUriHost(this.address, resolvedDirectUri);
+  return this._translateUri(unwrapTextValue(directUri));
 };
 
 module.exports = OnvifDevice;

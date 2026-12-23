@@ -68,7 +68,7 @@ function OnvifServiceEvents(this: OnvifServiceEventsState, params: ServiceModule
   }
 
   if('user' in params) {
-    if((err_msg = mOnvifSoap.isInvalidValue(params['user'], 'string', true))) {
+    if((err_msg = mOnvifSoap.isInvalidCredential(params['user']))) {
       throw new Error('The "user" property was invalid: ' + err_msg);
     } else {
       this.user = params['user'] || '';
@@ -76,7 +76,7 @@ function OnvifServiceEvents(this: OnvifServiceEventsState, params: ServiceModule
   }
 
   if('pass' in params) {
-    if((err_msg = mOnvifSoap.isInvalidValue(params['pass'], 'string', true))) {
+    if((err_msg = mOnvifSoap.isInvalidCredential(params['pass']))) {
       throw new Error('The "pass" property was invalid: ' + err_msg);
     } else {
       this.pass = params['pass'] || '';
@@ -84,6 +84,8 @@ function OnvifServiceEvents(this: OnvifServiceEventsState, params: ServiceModule
   }
 
   this.oxaddr = new URL(this.xaddr);
+  this.oxaddr.username = encodeURIComponent(this.user);
+  this.oxaddr.password = encodeURIComponent(this.pass);
 
   this.time_diff = params['time_diff'] || 0;
   this.name_space_attr_list = [
@@ -109,6 +111,8 @@ OnvifServiceEvents.prototype._createRequestSoap = function (this: OnvifServiceEv
 OnvifServiceEvents.prototype.setAuth = function (this: OnvifServiceEventsState, user?: string, pass?: string): void {
   this.user = user || '';
   this.pass = pass || '';
+  this.oxaddr.username = encodeURIComponent(this.user);
+  this.oxaddr.password = encodeURIComponent(this.pass);
 };
 
 /* ------------------------------------------------------------------
@@ -271,9 +275,3 @@ OnvifServiceEvents.prototype.getServiceCapabilities = function (this: OnvifServi
 };
 
 module.exports = OnvifServiceEvents;
-
-
-
-
-
-

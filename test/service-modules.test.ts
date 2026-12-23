@@ -72,7 +72,6 @@ describe('ONVIF service modules', () => {
     mockEscapeXml.mockClear();
     mockRequestCommand.mockResolvedValue({
       soap: '<ok/>',
-      formatted: '',
       converted: {},
       data: {}
     });

@@ -26,55 +26,36 @@ SOFTWARE.
 
 import type { IncomingMessage } from 'http';
 
+import type { CameraConfig, Credentials } from './lib/camera-config';
+import type { CameraService } from './lib/camera-service';
+import type { Camera } from './lib/device-registry';
+import type { RouteRegistrarLike } from './lib/http-api';
 import type { SecurityStrategyLike } from './lib/signalk-security';
-import type { DeviceInformation, OnvifDeviceLike, OnvifDiscoveryDevice, ProfileInfo, SnapshotResponse, StreamInfo, UnknownRecord } from './lib/types';
+import type { DeviceInformation, OnvifDiscoveryDevice, UnknownRecord } from './lib/types';
 import type { PluginWebSocketServerLike, UpgradeServerLike, WsEndpoint } from './lib/ws-endpoint';
 
 const onvif = require('./lib/node-onvif') as {
   startProbe(ipAddress?: string): Promise<OnvifDiscoveryDevice[]>;
-  stopProbe(): Promise<void>;
-  OnvifDevice: new (params: { address?: string; xaddr?: string; user?: string; pass?: string }) => OnvifDeviceLike;
-  _probeInProgress?: boolean;
+  getProbeAddresses(ipAddress: string): string[];
+  stopProbe(): void;
+  OnvifDevice: import('./lib/device-registry').DeviceFactory;
 };
-const WebSocket = require('ws') as typeof import('ws');
 const fs = require('fs') as typeof import('fs');
 const path = require('path') as typeof import('path');
+const { parseCameraList, resolveCameraHosts } = require('./lib/camera-config') as typeof import('./lib/camera-config');
+const { DeviceRegistry } = require('./lib/device-registry') as typeof import('./lib/device-registry');
+const { FrameBroker } = require('./lib/frame-broker') as typeof import('./lib/frame-broker');
+const { HttpApi } = require('./lib/http-api') as typeof import('./lib/http-api');
+const { PtzError } = require('./lib/ptz-channel') as typeof import('./lib/ptz-channel');
+const { PtzOperators } = require('./lib/ptz-operators') as typeof import('./lib/ptz-operators');
+const { isStillAuthenticated, isWsWriteAllowed } = require('./lib/signalk-security') as typeof import('./lib/signalk-security');
 const { validateDeviceAddress, validatePTZCommand } = require('./lib/utils/validation') as {
   validateDeviceAddress(address: unknown): string;
   validatePTZCommand(params: UnknownRecord): UnknownRecord;
 };
-const { CameraMovers } = require('./lib/camera-movers') as typeof import('./lib/camera-movers');
-const { isStillAuthenticated, isWsWriteAllowed } = require('./lib/signalk-security') as typeof import('./lib/signalk-security');
+const { CAMERA_BASE_PATH, PTZ_BASE_PATH, WsApi } = require('./lib/ws-api') as typeof import('./lib/ws-api');
 const { openWsEndpoint } = require('./lib/ws-endpoint') as typeof import('./lib/ws-endpoint');
-const { websocket: { pingInterval: ACCESS_CHECK_INTERVAL_MS } } = require('./lib/config/defaults') as { websocket: { pingInterval: number } };
-
-type TimerHandle = ReturnType<typeof setTimeout>;
-type WsSocket = import('ws').WebSocket;
-
-interface CameraConfig {
-  name: string;
-  nickname: string;
-  userName: string;
-  password: string;
-}
-
-interface PluginOptions {
-  ipAddress?: string;
-  userName?: string;
-  password?: string;
-  autoDiscoveryInterval?: number;
-  snapshotInterval?: number;
-  enableSignalKIntegration?: boolean;
-  discoverOnStart?: boolean;
-  startupDiscoveryDelay?: number;
-  cameras?: Array<{
-    address?: string;
-    name?: string;
-    nickname?: string;
-    userName?: string;
-    password?: string;
-  }>;
-}
+const WebSocketModule = require('ws') as typeof import('ws');
 
 interface PluginSchemaProperty {
   type: string;
@@ -90,39 +71,20 @@ interface PluginSchemaProperty {
   properties?: Record<string, PluginSchemaProperty>;
 }
 
-interface PluginUiSchema {
-  password: {
-    'ui:widget': 'password';
-  };
-  cameras?: {
-    items: {
-      password: {
-        'ui:widget': 'password';
-      };
-    };
-  };
-}
-
 interface PluginDefinition {
   id: string;
   name: string;
   description: string;
-  start(options: PluginOptions, restartPlugin?: unknown): void;
+  start(options?: UnknownRecord, restartPlugin?: unknown): void;
   stop(): void;
   registerWithRouter(router: PluginRouterLike): void;
-  uiSchema: PluginUiSchema;
+  uiSchema: UnknownRecord;
   schema: {
     type: 'object';
     title: string;
     description: string;
     properties: Record<string, PluginSchemaProperty>;
   };
-}
-
-type RouteHandler = (req: HttpRequestLike, res: HttpResponseLike) => void;
-
-interface RouteRegistrarLike {
-  get(path: string, handler: RouteHandler): unknown;
 }
 
 // The router passed to registerWithRouter(). Recent servers let a plugin declare
@@ -133,10 +95,8 @@ interface PluginRouterLike extends RouteRegistrarLike {
 
 // Signal K PUT handler contract. A handler returns a synchronous result, or
 // { state: 'PENDING' } and later resolves the operation via the callback.
-type PutResultState = 'COMPLETED' | 'PENDING' | 'FAILED';
-
 interface PutHandlerResult {
-  state: PutResultState;
+  state: 'COMPLETED' | 'PENDING' | 'FAILED';
   statusCode?: number;
   message?: string;
 }
@@ -152,12 +112,34 @@ type PutHandler = (
 
 interface PluginApp {
   debug(...args: unknown[]): void;
+  setPluginStatus?(message: string): void;
   handleMessage?(pluginId: string, delta: UnknownRecord): void;
   registerPutHandler?(context: string, path: string, handler: PutHandler, source?: string): void;
   registerWebSocket?(path: string): PluginWebSocketServerLike;
   securityStrategy?: SecurityStrategyLike;
   server?: UpgradeServerLike | null;
 }
+
+/** Everything that belongs to one run of the plugin, from start() to stop(). */
+interface PluginSession extends CameraService {
+  readonly ipAddress: string | undefined;
+  readonly cameraConfigs: CameraConfig[];
+  readonly isPublishing: boolean;
+  readonly timers: Set<ReturnType<typeof setTimeout>>;
+  /** The search for cameras that is going on. */
+  discovery: Promise<void> | null;
+}
+
+const PLUGIN_ID = 'signalk-onvif-camera';
+const ROUTE_BASE_PATH = `/plugins/${PLUGIN_ID}`;
+
+const DEFAULT_SNAPSHOT_INTERVAL_MS = 100;
+const MIN_SNAPSHOT_INTERVAL_MS = 50;
+const DEFAULT_DISCOVERY_DELAY_S = 5;
+// A probe takes a few seconds, so there is no point in running them closer.
+const MIN_AUTO_DISCOVERY_INTERVAL_S = 10;
+// Timers fire immediately, over and over, when their delay exceeds 32 bits.
+const MAX_TIMER_DELAY_S = 2 ** 31 / 1000 - 1;
 
 function hasUpgradeListenerServer(server: PluginApp['server']): server is UpgradeServerLike {
   return Boolean(
@@ -176,225 +158,12 @@ function getPluginHttpServer(pluginApp: PluginApp): PluginApp[typeof HTTP_SERVER
   return pluginApp[HTTP_SERVER_PROPERTY];
 }
 
-interface HttpRequestLike {
-  query: UnknownRecord;
-  url?: string;
-  on(event: 'close' | 'error', listener: () => void): unknown;
+function toText(value: unknown): string {
+  return typeof value === 'string' ? value : '';
 }
 
-interface HttpResponseLike {
-  writeHead(status: number, headers: Record<string, string | number>): void;
-  end(body?: string | Buffer): void;
-  write(chunk: string | Buffer): void;
-  flushHeaders(): void;
-  socket?: {
-    setNoDelay(noDelay: boolean): void;
-  } | null;
-}
-
-type WsMethodId =
-  | 'startDiscovery'
-  | 'ping'
-  | 'connect'
-  | 'fetchSnapshot'
-  | 'ptzMove'
-  | 'ptzStop'
-  | 'ptzHome'
-  | 'getProfiles'
-  | 'changeProfile'
-  | 'getStreams'
-  | 'getDeviceInfo';
-
-interface WsResponse<TResult = unknown> {
-  id: WsMethodId;
-  requestId?: string;
-  result?: TResult;
-  error?: string;
-}
-
-interface DiscoveryResult {
-  name: string;
-  address: string;
-}
-
-interface ConnectResult extends DeviceInformation {
-  streams: StreamInfo | null;
-  mjpegUrl: string;
-  snapshotUrl: string;
-}
-
-interface ProfilesResult {
-  profiles: Array<{
-    token: string;
-    name: string;
-    resolution: { width: number; height: number } | null;
-    framerate: number | null;
-    bitrate: number | null;
-    encoding: string | null;
-  }>;
-  current: string | null;
-}
-
-interface StreamsResult {
-  profile: string;
-  rtsp: string;
-  http: string;
-  udp: string;
-  snapshot: string;
-  mjpeg: string;
-}
-
-interface DeviceInfoResult {
-  info: DeviceInformation | null;
-  hasPtz: boolean;
-  hasEvents: boolean;
-  profileCount: number;
-  currentProfile: {
-    token: string;
-    name: string;
-  } | null;
-}
-
-interface QueryParams {
-  address?: unknown;
-  profile?: unknown;
-}
-
-interface ConnectParams {
-  address?: unknown;
-  user?: unknown;
-  pass?: unknown;
-}
-
-interface ChangeProfileParams {
-  address?: unknown;
-  token?: unknown;
-  index?: unknown;
-  profile?: unknown;
-}
-
-interface FetchSnapshotParams {
-  address?: unknown;
-  profile?: unknown;
-  requestId?: unknown;
-}
-
-interface PtzMoveParams extends UnknownRecord {
-  address?: unknown;
-  speed?: unknown;
-  timeout?: unknown;
-}
-
-interface DeviceSummaryMap {
-  [address: string]: DiscoveryResult;
-}
-
-interface RegisteredDiscoveryDevice extends DiscoveryResult {
-  device: OnvifDeviceLike;
-  isNew: boolean;
-}
-
-interface HttpJsonResponse {
-  error?: string;
-  streams?: Array<{
-    name: string;
-    token: string;
-    rtsp: string;
-    http: string;
-    udp: string;
-    snapshot: string;
-    video: ProfileInfo['video'];
-    audio: ProfileInfo['audio'];
-  }>;
-  profiles?: Array<{
-    token: string;
-    name: string;
-    resolution: { width: number; height: number } | null;
-    framerate: number | null;
-    encoding: string | null;
-  }>;
-  current?: string | null;
-}
-
-function isRecord(value: unknown): value is UnknownRecord {
-  return typeof value === 'object' && value !== null;
-}
-
-function getStringValue(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined;
-}
-
-function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  return String(error);
-}
-
-function getQueryString(query: UnknownRecord, key: string): string | undefined {
-  return getStringValue(query[key]);
-}
-
-// Normalize a camera address into a comparable key so that a Camera List entry
-// matches the address a device is discovered under even when they are not
-// string-identical. Discovered devices are keyed by the hostname parsed from
-// the camera's advertised ONVIF XAddr, while the Camera List address is typed
-// by hand and may include a scheme, a port, a path or different casing.
-function normalizeAddressKey(address: string): string {
-  let value = address.trim().toLowerCase();
-  if (value === '') {
-    return '';
-  }
-  // Strip a scheme and any path/query so only the host[:port] authority remains.
-  const schemeMatch = value.match(/^[a-z][a-z0-9+.-]*:\/\/(.*)$/);
-  if (schemeMatch) {
-    value = schemeMatch[1];
-  }
-  value = value.split('/')[0].split('?')[0];
-  // Strip a trailing port (but leave bracketed IPv6 literals intact).
-  if (value.startsWith('[')) {
-    const end = value.indexOf(']');
-    if (end !== -1) {
-      value = value.slice(1, end);
-    }
-  } else {
-    // Only strip a port when the authority has a single colon (host:port). A
-    // bare IPv6 literal such as fe80::1 has multiple colons and must be left
-    // intact so it still matches its bracketed discovered form.
-    const colon = value.indexOf(':');
-    if (colon !== -1 && colon === value.lastIndexOf(':')) {
-      value = value.slice(0, colon);
-    }
-  }
-  return value;
-}
-
-function getSnapshotContentType(result: SnapshotResponse): string {
-  const contentType = result.headers['content-type'];
-  if (typeof contentType === 'string') {
-    return contentType;
-  }
-  return Array.isArray(contentType) ? (contentType[0] || 'image/jpeg') : 'image/jpeg';
-}
-
-function rawDataToString(data: import('ws').RawData): string {
-  if (Array.isArray(data)) {
-    return Buffer.concat(data).toString('utf8');
-  }
-  return Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.from(data).toString('utf8');
-}
-
-function sendWsError(conn: WsSocket, error: string): void {
-  if (conn.readyState === WebSocket.OPEN) {
-    conn.send(JSON.stringify({ error }));
-  }
-}
-
-function sendWsResponse<TResult>(conn: WsSocket, response: WsResponse<TResult>): void {
-  if (conn.readyState === WebSocket.OPEN) {
-    conn.send(JSON.stringify(response));
-  }
+function toNumber(value: unknown, fallback: number, minimum: number, maximum = MAX_TIMER_DELAY_S): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.min(Math.max(value, minimum), maximum) : fallback;
 }
 
 function resolvePublicFilePath(fileName: string): string {
@@ -406,322 +175,216 @@ function resolvePublicFilePath(fileName: string): string {
   return path.join(__dirname, '..', 'public', fileName);
 }
 
-// Base Signal K path under which cameras are published.
-const CAMERA_BASE_PATH = 'sensors.camera';
-
-// Base Signal K path under which the PTZ PUT command handlers are registered.
-// External clients target `${PTZ_PUT_BASE_PATH}.move|stop|home`.
-const PTZ_PUT_BASE_PATH = `${CAMERA_BASE_PATH}.ptz`;
-
-
-function isNetworkError(error: Error): boolean {
-  return error.message.includes('Network Error:');
+function getImageUrls(camera: Camera): { mjpeg: string; snapshot: string } {
+  const query = `?address=${encodeURIComponent(camera.address)}`;
+  return { mjpeg: `${ROUTE_BASE_PATH}/mjpeg${query}`, snapshot: `${ROUTE_BASE_PATH}/snapshot${query}` };
 }
 
-/** Whether a camera has rejected the credentials, for which there is no common error code. */
-function isUnauthorized(error: Error): boolean {
-  return /\b401\b|(?:not |un)authori[sz]ed|authori[sz]ation failed|failed authentication/i.test(error.message);
+/** An error with the HTTP status code a PUT request should fail with. */
+class PutError extends Error {
+  constructor(message: string, readonly statusCode: number) {
+    super(message);
+  }
 }
 
-/** Whether a network error means that nothing was sent to the camera. */
-function isUnreachable(error: Error): boolean {
-  return /ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND/.test(error.message);
+function toPutResult(error: unknown): PutHandlerResult {
+  return {
+    state: 'COMPLETED',
+    statusCode: error instanceof PutError ? error.statusCode : 502,
+    message: (error as Error).message
+  };
 }
 
 module.exports = function createPlugin(app: PluginApp): PluginDefinition {
+  let session: PluginSession | null = null;
+  let wsEndpoint: WsEndpoint | null = null;
+
+  const ptzOperators = new PtzOperators<Camera, import('ws').WebSocket>({
+    isConnected: (conn) => conn.readyState === WebSocketModule.OPEN,
+    stop: (camera, until) => {
+      app.debug(`The client that started a PTZ move is gone, stopping ${camera.address}`);
+      // After a restart of the plugin, someone else may have taken over the camera.
+      const isTakenOver = (): boolean => {
+        const successor = session?.registry.find(camera.address);
+        return successor !== undefined && successor !== camera && successor.ptz.isUsed;
+      };
+      camera.ptz.stopPersistently(until, isTakenOver).catch((error: Error) => {
+        app.debug(`Failed to stop ${camera.address}: ${error.message}`);
+      });
+    }
+  });
+  const httpApi = new HttpApi(() => session, (request) => isStillAuthenticated(app.securityStrategy, request));
+  const wsApi = new WsApi({
+    getService: () => session,
+    ptzOperators,
+    discover: async () => {
+      if (session) {
+        await discover(session);
+      }
+    },
+    isWriteAllowed: (request: IncomingMessage, writePath) => isWsWriteAllowed(app.securityStrategy, request, writePath),
+    getImageUrls,
+    log: (message) => app.debug(message)
+  });
+
   const plugin: PluginDefinition = {
-    id: 'signalk-onvif-camera',
+    id: PLUGIN_ID,
     name: 'Signal K Onvif Camera Interface',
     description: 'Signal K Onvif Camera Interface',
-    start() {},
-    stop() {},
-    registerWithRouter() {},
+    start,
+    stop,
+    // Signal K calls this once, before the first start(), so routes survive
+    // plugin restarts.
+    registerWithRouter: (router) => {
+      httpApi.registerRoutes(typeof router.access === 'function' ? router.access('readonly') : router);
+    },
     uiSchema: {
-      password: {
-        'ui:widget': 'password'
-      }
+      password: { 'ui:widget': 'password' },
+      cameras: { items: { password: { 'ui:widget': 'password' } } }
     },
     schema: {
       type: 'object',
       title: 'Onvif Camera Interface',
       description: 'Make an ONVIF user profile to camera(s) and add camera(s) IP below',
-      properties: {}
-    }
-  };
-  let ipAddress: string | undefined;
-  let wsEndpoint: WsEndpoint | null = null;
-  let userName = '';
-  let password = '';
-  let autoDiscoveryInterval = 0;
-  let autoDiscoveryTimer: TimerHandle | null = null;
-  let startupDiscoveryTimer: TimerHandle | null = null;
-  let snapshotInterval = 100;
-  let enableSignalKIntegration = false;
-  let discoverOnStart = true;
-  let startupDiscoveryDelay = 5;
-  let pluginRunning = false;
-  let cameraConfigs: Record<string, CameraConfig> = {};
-  // Secondary index of the same CameraConfig objects keyed by normalized
-  // address, used to resolve entries whose typed address is not string-identical
-  // to the address a device is discovered under.
-  // A null value marks a normalized key as ambiguous (multiple Camera List
-  // entries collapse to it), in which case only an exact address match applies.
-  let cameraConfigsByNormalizedAddress: Record<string, CameraConfig | null> = {};
-  let devices: Record<string, OnvifDeviceLike> = {};
-  let deviceNames: Record<string, string> = {};
-  let discoveredDevices: DeviceSummaryMap = {};
-  let discoveryRetryTimer: TimerHandle | null = null;
-  let discoveryPendingConns: WsSocket[] = [];
-  const cameraMovers = new CameraMovers<WsSocket>();
-  // Working credentials that a client has entered for a camera.
-  const clientCredentials = new WeakMap<OnvifDeviceLike, { user: string; pass: string }>();
-  const mjpegStreams = new Map<string, { abort: () => void }>(); // Track active MJPEG streams
-  const MAX_MJPEG_STREAMS = 10;
-  let mjpegStreamCounter = 0;
-
-  plugin.start = function (options, _restartPlugin) {
-    pluginRunning = true;
-    userName = options.userName || '';
-    password = options.password || '';
-    ipAddress = options.ipAddress;
-    autoDiscoveryInterval = options.autoDiscoveryInterval || 0;
-    snapshotInterval = options.snapshotInterval || 100;
-    enableSignalKIntegration = options.enableSignalKIntegration || false;
-    discoverOnStart = options.discoverOnStart !== false; // Default true
-    startupDiscoveryDelay = options.startupDiscoveryDelay || 5;
-    discoveredDevices = {};
-
-    // Build camera-specific config map
-    cameraConfigs = {};
-    cameraConfigsByNormalizedAddress = {};
-    const usedNicknames: Record<string, number> = {};
-    if (options.cameras && Array.isArray(options.cameras)) {
-      options.cameras.forEach(cam => {
-        if (cam.address) {
-          // Sanitize nickname for Signal K path (alphanumeric and underscore only)
-          const rawNickname = cam.nickname || cam.name || cam.address;
-          let sanitizedNickname = rawNickname.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase();
-          if (!/[a-z0-9]/.test(sanitizedNickname)) {
-            sanitizedNickname = 'camera_' + cam.address.replace(/\./g, '_');
-          }
-          const baseNickname = sanitizedNickname;
-          let nicknameSuffix = 2;
-          while (usedNicknames[sanitizedNickname]) {
-            sanitizedNickname = `${baseNickname}_${nicknameSuffix}`;
-            nicknameSuffix++;
-          }
-          usedNicknames[sanitizedNickname] = 1;
-
-          const config: CameraConfig = {
-            name: cam.name || cam.address,
-            nickname: sanitizedNickname,
-            userName: typeof cam.userName === 'string' ? cam.userName : userName,
-            password: typeof cam.password === 'string' ? cam.password : password
-          };
-          cameraConfigs[cam.address] = config;
-
-          const normalizedAddress = normalizeAddressKey(cam.address);
-          if (normalizedAddress) {
-            if (normalizedAddress in cameraConfigsByNormalizedAddress) {
-              // A second entry collapses to the same normalized key. Mark it
-              // ambiguous so a host-only discovered address can't be handed the
-              // wrong entry's credentials; these entries now require an exact
-              // address match.
-              cameraConfigsByNormalizedAddress[normalizedAddress] = null;
-              app.debug(`Camera List has multiple entries resolving to '${normalizedAddress}'; these entries now require an exact address match`);
-            } else {
-              cameraConfigsByNormalizedAddress[normalizedAddress] = config;
-            }
-          }
-        } else {
-          app.debug('Ignoring Camera List entry without an address; per-camera username/password require the camera address to be set');
-        }
-      });
-    }
-
-    const browserData = [{ 'snapshotInterval': snapshotInterval }];
-    try {
-      fs.writeFileSync(resolvePublicFilePath('browserdata.json'), JSON.stringify(browserData));
-    } catch (error) {
-      app.debug('Failed to write browserdata.json:', getErrorMessage(error));
-    }
-
-    // Register Signal K PUT handlers so external plugins or apps can drive PTZ
-    // through the standard Signal K PUT API. External clients issue a PUT to
-    //   /signalk/v1/api/vessels/self/sensors/camera/ptz/{move,stop,home}
-    // (or send an equivalent delta put request) with a value carrying the
-    // target camera address.
-    //
-    // Unlike the HTTP routes above, Signal K deregisters a plugin's PUT
-    // handlers when the plugin stops, so these must be re-registered on every
-    // start(). Re-registering the same context/path does not stack duplicates.
-    if (typeof app.registerPutHandler === 'function') {
-      app.registerPutHandler('vessels.self', `${PTZ_PUT_BASE_PATH}.move`, handlePtzMovePut, plugin.id);
-      app.registerPutHandler('vessels.self', `${PTZ_PUT_BASE_PATH}.stop`, handlePtzStopPut, plugin.id);
-      app.registerPutHandler('vessels.self', `${PTZ_PUT_BASE_PATH}.home`, handlePtzHomePut, plugin.id);
-      app.debug('Onvif Camera PTZ PUT handlers registered');
-    }
-
-    openWebSocketEndpoint();
-
-    // Start auto-discovery timer if configured
-    if (autoDiscoveryInterval > 0) {
-      setupAutoDiscovery();
-    }
-
-    // Run startup discovery if enabled
-    if (discoverOnStart) {
-      runStartupDiscovery();
-    }
-  };
-
-  // Setup automatic periodic discovery
-  function setupAutoDiscovery() {
-    if (autoDiscoveryTimer) {
-      clearInterval(autoDiscoveryTimer);
-    }
-
-    app.debug(`Auto-discovery enabled: every ${autoDiscoveryInterval} seconds`);
-
-    autoDiscoveryTimer = setInterval(() => {
-      if (!pluginRunning) {
-        return;
-      }
-      app.debug('Running auto-discovery...');
-      onvif.startProbe(ipAddress)
-        .then((deviceList) => {
-          if (!pluginRunning) {
-            return;
-          }
-          const registeredDevices = replaceDiscoveredDevices(deviceList, 'Auto-discovery');
-          registeredDevices.forEach((registeredDevice) => {
-            if (registeredDevice.isNew) {
-              app.debug(`Auto-discovered new camera: ${registeredDevice.name} (${registeredDevice.address})`);
-
-              // Publish discovery to Signal K if enabled
-              if (enableSignalKIntegration && app.handleMessage) {
-                const nickname = getCameraNickname(registeredDevice.address);
-                app.handleMessage(plugin.id, {
-                  updates: [{
-                    source: { label: plugin.id },
-                    timestamp: new Date().toISOString(),
-                    values: [{
-                      path: `sensors.camera.${nickname}`,
-                      value: {
-                        address: registeredDevice.address,
-                        discovered: true,
-                        connected: false
-                      }
-                    }]
-                  }]
-                });
+      properties: {
+        ipAddress: {
+          type: 'string',
+          title: 'IP address of this server on the LAN where the cameras are. Leave empty to search all networks.'
+        },
+        userName: {
+          type: 'string',
+          title: 'Default ONVIF username for camera(s)'
+        },
+        password: {
+          type: 'string',
+          title: 'Default ONVIF password for camera(s)'
+        },
+        autoDiscoveryInterval: {
+          type: 'number',
+          title: 'Auto-discovery interval in seconds (0 to disable)',
+          default: 0
+        },
+        snapshotInterval: {
+          type: 'number',
+          title: 'Snapshot refresh interval in milliseconds',
+          default: 100,
+          minimum: 50
+        },
+        enableSignalKIntegration: {
+          type: 'boolean',
+          title: 'Publish camera data to Signal K paths',
+          default: false
+        },
+        discoverOnStart: {
+          type: 'boolean',
+          title: 'Run camera discovery when plugin starts',
+          default: true
+        },
+        startupDiscoveryDelay: {
+          type: 'number',
+          title: 'Delay before startup discovery in seconds',
+          default: 5,
+          minimum: 1
+        },
+        cameras: {
+          type: 'array',
+          title: 'Camera List',
+          items: {
+            type: 'object',
+            required: [],
+            properties: {
+              address: {
+                type: 'string',
+                title: 'Camera address, e.g. 192.168.1.50, camera.local:8080 or the URL of its ONVIF service. Also used for cameras that discovery cannot find'
+              },
+              name: {
+                type: 'string',
+                title: 'Camera display name'
+              },
+              nickname: {
+                type: 'string',
+                title: 'Signal K path nickname (e.g., "bow", "stern", "mast"). Used in path: sensors.camera.[nickname]'
+              },
+              userName: {
+                type: 'string',
+                title: 'Camera-specific username (overrides default)'
+              },
+              password: {
+                type: 'string',
+                title: 'Camera-specific password (overrides default)'
               }
             }
-          });
-        })
-        .catch((error) => {
-          if (pluginRunning) {
-            app.debug('Auto-discovery error:', getErrorMessage(error));
           }
-        });
-    }, autoDiscoveryInterval * 1000);
-  }
-
-  // Run discovery once at startup after a delay
-  function runStartupDiscovery() {
-    app.debug(`Startup discovery scheduled in ${startupDiscoveryDelay} seconds...`);
-
-    startupDiscoveryTimer = setTimeout(() => {
-      if (!pluginRunning) {
-        return;
+        }
       }
-      app.debug('Running startup discovery...');
-      onvif.startProbe(ipAddress)
-        .then((deviceList) => {
-          if (!pluginRunning) {
-            return;
-          }
-          app.debug(`Startup discovery found ${deviceList.length} device(s)`);
-          const registeredDevices = replaceDiscoveredDevices(deviceList, 'Startup discovery');
-          registeredDevices.forEach(({ address: addr, name: deviceName, device: odevice, isNew }) => {
-            if (isNew) {
-              app.debug(`Startup discovered camera: ${deviceName} (${addr})`);
-            }
-
-            // Auto-connect pre-configured cameras and publish to Signal K
-            const camConfig = resolveCameraConfig(addr);
-            if (camConfig && enableSignalKIntegration) {
-              // Set auth and initialize device
-              odevice.setAuth(camConfig.userName, camConfig.password);
-              odevice.init((error, result) => {
-                if (!pluginRunning) {
-                  return;
-                }
-                if (error) {
-                  app.debug(`Failed to initialize camera ${addr}: ${error.message}`);
-                  return;
-                }
-                try {
-                  app.debug(`Auto-connected to pre-configured camera: ${addr}`);
-                  if (result) {
-                    publishCameraToSignalK(addr, result);
-                  }
-                } catch (publishError) {
-                  app.debug(`Error publishing camera ${addr} to Signal K: ${getErrorMessage(publishError)}`);
-                }
-              });
-            } else if (enableSignalKIntegration && app.handleMessage) {
-              // Just publish discovery info for non-configured cameras
-              const nickname = getCameraNickname(addr);
-              app.handleMessage(plugin.id, {
-                updates: [{
-                  source: { label: plugin.id },
-                  timestamp: new Date().toISOString(),
-                  values: [{
-                    path: `sensors.camera.${nickname}`,
-                    value: {
-                      address: addr,
-                      discovered: true,
-                      connected: false
-                    }
-                  }]
-                }]
-              });
-            }
-          });
-        })
-        .catch((error) => {
-          if (pluginRunning) {
-            app.debug('Startup discovery error:', getErrorMessage(error));
-          }
-        });
-    }, startupDiscoveryDelay * 1000);
-  }
-
-  // Signal K calls this once, before the first start(), so routes survive plugin
-  // restarts. The server authenticates requests before they reach a handler.
-  plugin.registerWithRouter = function (router) {
-    const routes = typeof router.access === 'function' ? router.access('readonly') : router;
-    routes.get('/mjpeg', (req, res) => {
-      if (mjpegStreams.size >= MAX_MJPEG_STREAMS) {
-        sendJsonResponse(res, 503, { error: 'Too many active streams' });
-        return;
-      }
-      handleMjpegStream(req, res, req.query);
-    });
-    routes.get('/snapshot', (req, res) => {
-      handleSnapshotRequest(req, res, req.query);
-    });
-    routes.get('/api/streams', (req, res) => {
-      handleStreamInfoRequest(req, res, req.query);
-    });
-    routes.get('/api/profiles', (req, res) => {
-      handleProfilesRequest(req, res, req.query);
-    });
+    }
   };
 
-  function openWebSocketEndpoint(): void {
+  function start(options: UnknownRecord = {}): void {
+    stop();
+
+    const credentials: Credentials = { user: toText(options.userName), pass: toText(options.password) };
+    const cameraConfigs = parseCameraList(options.cameras, credentials, (message) => app.debug(message));
+    const snapshotInterval = toNumber(options.snapshotInterval, DEFAULT_SNAPSHOT_INTERVAL_MS, MIN_SNAPSHOT_INTERVAL_MS);
+    const registry = new DeviceRegistry({
+      OnvifDevice: onvif.OnvifDevice,
+      configs: cameraConfigs,
+      defaultCredentials: credentials,
+      onConnected: (camera, information) => handleConnected(current, camera, information),
+      onConnectionLost: (camera) => handleConnectionLost(current, camera),
+      log: (message) => app.debug(message)
+    });
+    const current: PluginSession = {
+      registry,
+      cameraConfigs,
+      snapshotInterval,
+      ipAddress: toText(options.ipAddress).trim() || undefined,
+      isPublishing: options.enableSignalKIntegration === true,
+      timers: new Set(),
+      discovery: null,
+      frames: new FrameBroker({
+        maxAge: snapshotInterval,
+        onFrame: (camera) => registry.markSeen(camera),
+        onFailure: (camera, error) => registry.markFailed(camera, error)
+      })
+    };
+    session = current;
+
+    try {
+      fs.writeFileSync(resolvePublicFilePath('browserdata.json'), JSON.stringify([{ snapshotInterval }]));
+    } catch (error) {
+      app.debug('Failed to write browserdata.json:', (error as Error).message);
+    }
+
+    registerPutHandlers();
+    openWebSocketEndpoint();
+    updateStatus(current);
+
+    if (options.discoverOnStart !== false) {
+      const delay = toNumber(options.startupDiscoveryDelay, DEFAULT_DISCOVERY_DELAY_S, 0);
+      app.debug(`Startup discovery scheduled in ${delay} seconds...`);
+      current.timers.add(setTimeout(() => void discoverInBackground(current), delay * 1000));
+    }
+    const autoDiscoveryInterval = toNumber(options.autoDiscoveryInterval, 0, 0);
+    if (autoDiscoveryInterval > 0) {
+      const interval = Math.max(autoDiscoveryInterval, MIN_AUTO_DISCOVERY_INTERVAL_S);
+      app.debug(`Auto-discovery enabled: every ${interval} seconds`);
+      current.timers.add(setInterval(() => void discoverInBackground(current), interval * 1000));
+    }
+  }
+
+  function stop(): void {
+    ptzOperators.releaseAll();
+    session?.registry.close();
+    session?.timers.forEach((timer) => clearTimeout(timer));
+    session = null;
+    onvif.stopProbe();
+    httpApi.stopStreams();
     wsEndpoint?.close();
+    wsEndpoint = null;
+  }
+
+  function openWebSocketEndpoint(): void {
     const server = getPluginHttpServer(app);
     wsEndpoint = openWsEndpoint({
       pluginId: plugin.id,
@@ -731,1219 +394,104 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
         : undefined,
       server: hasUpgradeListenerServer(server) ? server : undefined,
       getSecurityStrategy: () => app.securityStrategy,
-      onConnection: wsServerConnection
+      onConnection: (conn, request) => wsApi.handleConnection(conn, request)
     });
     app.debug(wsEndpoint ? 'Onvif Camera WebSocket endpoint is open' : 'SignalK HTTP server not available - WebSocket disabled');
   }
 
-  function collectDiscoveryRecipients(primaryConn: WsSocket): WsSocket[] {
-    const recipients = [primaryConn, ...discoveryPendingConns];
-    discoveryPendingConns = [];
-    if (discoveryRetryTimer) {
-      clearTimeout(discoveryRetryTimer);
-      discoveryRetryTimer = null;
-    }
-    return Array.from(new Set(recipients));
+  function updateStatus({ registry }: PluginSession): void {
+    const cameras = registry.list();
+    const connected = cameras.filter((camera) => camera.isConnected).length;
+    app.setPluginStatus?.(cameras.length === 0
+      ? 'No cameras found yet'
+      : `${cameras.length} camera${cameras.length === 1 ? '' : 's'} available, ${connected} connected`);
   }
 
-  plugin.stop = function stop() {
-    pluginRunning = false;
-    devices = {};
-    deviceNames = {};
-    discoveredDevices = {};
+  // ── Discovery and connecting ───────────────────────────────────────────────
 
-    if (autoDiscoveryTimer) {
-      clearInterval(autoDiscoveryTimer);
-      autoDiscoveryTimer = null;
-    }
-    if (startupDiscoveryTimer) {
-      clearTimeout(startupDiscoveryTimer);
-      startupDiscoveryTimer = null;
-    }
-    if (discoveryRetryTimer) {
-      clearTimeout(discoveryRetryTimer);
-      discoveryRetryTimer = null;
-    }
-    discoveryPendingConns = [];
-    onvif.stopProbe().catch(() => {
-      // Ignore shutdown probe cancellation failures.
+  /** Searches for cameras. Simultaneous requests share one search and its result. */
+  function discover(current: PluginSession): Promise<void> {
+    current.discovery ??= search(current).finally(() => {
+      current.discovery = null;
     });
-    // Abort all active MJPEG streams so their sendFrame loops exit
-    mjpegStreams.forEach((stream) => {
-      stream.abort();
-    });
-    mjpegStreams.clear();
-    wsEndpoint?.close();
-    wsEndpoint = null;
-  };
-
-  plugin.uiSchema = {
-    //hide password from ui
-    password: {
-      'ui:widget': 'password'
-    }
-  };
-
-  plugin.schema = {
-    type: 'object',
-    title: 'Onvif Camera Interface',
-    description: 'Make an ONVIF user profile to camera(s) and add camera(s) IP below',
-    properties: {
-      ipAddress: {
-        type: 'string',
-        title: 'IP address of LAN, where ONVIF devices are located. Default, leave empty.'
-      },
-      userName: {
-        type: 'string',
-        title: 'Default ONVIF username for camera(s)'
-      },
-      password: {
-        type: 'string',
-        title: 'Default ONVIF password for camera(s)'
-      },
-      autoDiscoveryInterval: {
-        type: 'number',
-        title: 'Auto-discovery interval in seconds (0 to disable)',
-        default: 0
-      },
-      snapshotInterval: {
-        type: 'number',
-        title: 'Snapshot refresh interval in milliseconds',
-        default: 100,
-        minimum: 50
-      },
-      enableSignalKIntegration: {
-        type: 'boolean',
-        title: 'Publish camera data to Signal K paths',
-        default: false
-      },
-      discoverOnStart: {
-        type: 'boolean',
-        title: 'Run camera discovery when plugin starts',
-        default: true
-      },
-      startupDiscoveryDelay: {
-        type: 'number',
-        title: 'Delay before startup discovery in seconds',
-        default: 5,
-        minimum: 1
-      },
-      cameras: {
-        type: 'array',
-        title: 'Camera List',
-        items: {
-          type: 'object',
-          required: [],
-          properties: {
-            address: {
-              type: 'string',
-              title: 'Camera address'
-            },
-            name: {
-              type: 'string',
-              title: 'Camera display name'
-            },
-            nickname: {
-              type: 'string',
-              title: 'Signal K path nickname (e.g., "bow", "stern", "mast"). Used in path: sensors.camera.[nickname]'
-            },
-            userName: {
-              type: 'string',
-              title: 'Camera-specific username (overrides default)'
-            },
-            password: {
-              type: 'string',
-              title: 'Camera-specific password (overrides default)'
-            }
-          }
-        }
-      }
-    }
-  };
-
-  // Add UI schema for camera-specific passwords
-  plugin.uiSchema.cameras = {
-    items: {
-      password: {
-        'ui:widget': 'password'
-      }
-    }
-  };
-
-  function buildDeviceSummaryMap(): DeviceSummaryMap {
-    const summaries: DeviceSummaryMap = {};
-    Object.keys(discoveredDevices).forEach((addr) => {
-      summaries[addr] = {
-        name: discoveredDevices[addr].name,
-        address: discoveredDevices[addr].address
-      };
-    });
-    return summaries;
+    return current.discovery;
   }
 
-  // Resolve the per-camera configuration for a device address. Discovered
-  // devices are keyed by the hostname from the camera's advertised ONVIF XAddr,
-  // which does not always equal the address typed into the Camera List, so fall
-  // back to a normalized (scheme/port/case-insensitive) match before giving up.
-  function resolveCameraConfig(address: string): CameraConfig | undefined {
-    const exact = cameraConfigs[address];
-    if (exact) {
-      return exact;
+  async function search(current: PluginSession): Promise<void> {
+    if (current.ipAddress && onvif.getProbeAddresses(current.ipAddress).length === 0) {
+      app.debug(`This server does not have the configured IP address ${current.ipAddress}, searching the default network only`);
     }
-    const normalized = cameraConfigsByNormalizedAddress[normalizeAddressKey(address)];
-    if (normalized) {
-      return normalized;
+    const [devices] = await Promise.all([
+      onvif.startProbe(current.ipAddress),
+      resolveCameraHosts(current.cameraConfigs)
+    ]);
+    if (session !== current) {
+      throw new Error('The plugin was restarted');
     }
-    if (Object.keys(cameraConfigs).length > 0) {
-      app.debug(`No Camera List entry matched discovered address '${address}'; using default credentials`);
+    const added = current.registry.update(devices);
+    added.forEach((camera) => app.debug(`Discovered new camera: ${camera.name} (${camera.address})`));
+    if (current.isPublishing) {
+      added.filter((camera) => !camera.config).forEach((camera) => publishCamera(camera, {
+        address: camera.address,
+        discovered: true,
+        connected: false
+      }));
     }
-    return undefined;
+    updateStatus(current);
   }
 
-  function registerDiscoveredDevice(device: OnvifDiscoveryDevice, context: string): RegisteredDiscoveryDevice | null {
+  async function discoverInBackground(current: PluginSession): Promise<void> {
     try {
-      const xaddr = device.xaddrs[0];
-      if (!xaddr) {
-        throw new Error('No device service address was provided.');
-      }
-
-      const odevice = new onvif.OnvifDevice({ xaddr });
-      const addr = odevice.address;
-      const deviceName = (device.name || addr).replace(/%20/g, ' ');
-      const isNew = !devices[addr];
-
-      if (isNew) {
-        devices[addr] = odevice;
-      }
-      deviceNames[addr] = deviceName;
-
-      return {
-        address: addr,
-        name: deviceName,
-        device: devices[addr] || odevice,
-        isNew
-      };
+      await discover(current);
     } catch (error) {
-      app.debug(`${context}: error processing device: ${getErrorMessage(error)}`);
-      return null;
+      app.debug('Discovery failed:', (error as Error).message);
     }
-  }
-
-  function replaceDiscoveredDevices(deviceList: OnvifDiscoveryDevice[], context: string): RegisteredDiscoveryDevice[] {
-    const summaries: DeviceSummaryMap = {};
-    const registeredDevices = deviceList
-      .map((device) => registerDiscoveredDevice(device, context))
-      .filter((device): device is RegisteredDiscoveryDevice => device !== null);
-
-    registeredDevices.forEach((device) => {
-      summaries[device.address] = {
-        address: device.address,
-        name: device.name
-      };
-    });
-    discoveredDevices = summaries;
-
-    return registeredDevices;
-  }
-
-  function sendJsonResponse(res: HttpResponseLike, status: number, body: HttpJsonResponse): void {
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(body));
-  }
-
-  function getProfileSelectionToken(params: ChangeProfileParams | FetchSnapshotParams | QueryParams): string | number | undefined {
-    const token = getStringValue('token' in params ? params.token : undefined);
-    if (token) {
-      return token;
-    }
-
-    const profile = getStringValue(params.profile);
-    if (profile) {
-      return profile;
-    }
-
-    if ('index' in params) {
-      const indexValue = params.index;
-      if (typeof indexValue === 'number') {
-        return indexValue;
-      }
-      const indexString = getStringValue(indexValue);
-      if (indexString && /^\d+$/.test(indexString)) {
-        return Number(indexString);
-      }
-    }
-
-    return undefined;
-  }
-
-  // The Signal K path a WebSocket command needs PUT permission for, or null for
-  // commands that only read. Connecting with the configured credentials is how a
-  // client starts viewing, so it is open to read-only users; replacing them is not.
-  function getWsWritePath(method: WsMethodId, params: UnknownRecord): string | null {
-    switch (method) {
-      case 'ptzMove':
-        return `${PTZ_PUT_BASE_PATH}.move`;
-      case 'ptzStop':
-        return `${PTZ_PUT_BASE_PATH}.stop`;
-      case 'ptzHome':
-        return `${PTZ_PUT_BASE_PATH}.home`;
-      case 'changeProfile':
-        return CAMERA_BASE_PATH;
-      case 'connect':
-        return params.user !== undefined || params.pass !== undefined ? CAMERA_BASE_PATH : null;
-      default:
-        return null;
-    }
-  }
-
-  function isWsMethodId(method: string | undefined): method is WsMethodId {
-    return method === 'startDiscovery'
-      || method === 'ping'
-      || method === 'connect'
-      || method === 'fetchSnapshot'
-      || method === 'ptzMove'
-      || method === 'ptzStop'
-      || method === 'ptzHome'
-      || method === 'getProfiles'
-      || method === 'changeProfile'
-      || method === 'getStreams'
-      || method === 'getDeviceInfo';
-  }
-
-  // MJPEG streaming handler
-  function handleMjpegStream(req: HttpRequestLike, res: HttpResponseLike, query: UnknownRecord): void {
-    const address = getQueryString(query, 'address');
-    const profileSelection = getProfileSelectionToken(query as ChangeProfileParams);
-    if (!address) {
-      res.writeHead(400, { 'Content-Type': 'text/plain' });
-      res.end('Missing address parameter');
+    if (session !== current || !current.isPublishing) {
       return;
     }
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      res.writeHead(400, { 'Content-Type': 'text/plain' });
-      res.end(getErrorMessage(error));
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('Device not found or not connected');
-      return;
-    }
-
-    // If profile token specified, switch to that profile
-    if (profileSelection !== undefined) {
-      const profile = device.getProfile(profileSelection);
-      if (!profile) {
-        res.writeHead(404, { 'Content-Type': 'text/plain' });
-        res.end('Profile not found: ' + String(profileSelection));
-        return;
-      }
-    }
-
-    const boundary = 'mjpegboundary';
-    res.writeHead(200, {
-      'Content-Type': `multipart/x-mixed-replace; boundary=${boundary}`,
-      'Cache-Control': 'no-cache, no-store, must-revalidate',
-      'Connection': 'keep-alive',
-      'Pragma': 'no-cache',
-      'X-Accel-Buffering': 'no'
-    });
-    // Flush headers immediately so proxies and browsers start receiving the stream
-    res.flushHeaders();
-    // Disable Nagle algorithm to ensure frames are sent without delay
-    if (res.socket) {
-      res.socket.setNoDelay(true);
-    }
-
-    const FRAME_TIMEOUT_MS = 10000;
-    const streamId = `${address}-${++mjpegStreamCounter}`;
-    let isActive = true;
-    let frameTimer: TimerHandle | null = null;
-
-    // The server checks access only when the stream starts.
-    const accessTimer = setInterval(() => {
-      if (!isStillAuthenticated(app.securityStrategy, req)) {
-        stopStream(true);
-      }
-    }, ACCESS_CHECK_INTERVAL_MS);
-    accessTimer.unref();
-
-    const stopStream = (endResponse: boolean): void => {
-      isActive = false;
-      clearInterval(accessTimer);
-      if (frameTimer) {
-        clearTimeout(frameTimer);
-        frameTimer = null;
-      }
-      mjpegStreams.delete(streamId);
-      if (endResponse) {
-        try {
-          res.end();
-        } catch (_error) {
-          // Ignore stream shutdown errors.
-        }
-      }
-    };
-
-    const sendFrame = () => {
-      if (!isActive) return;
-
-      let frameTimedOut = false;
-      frameTimer = setTimeout(() => {
-        frameTimedOut = true;
-        stopStream(true);
-      }, FRAME_TIMEOUT_MS);
-
-      const fetchSnapshotCallback = (error: Error | null, result?: SnapshotResponse): void => {
-        if (frameTimer) {
-          clearTimeout(frameTimer);
-          frameTimer = null;
-        }
-        if (frameTimedOut || !isActive) return;
-
-        if (!error && result && result.body && result.body.length > 0) {
-          const frame = result.body;
-          const contentType = getSnapshotContentType(result);
-          const header = `--${boundary}\r\nContent-Type: ${contentType}\r\nContent-Length: ${frame.length}\r\n\r\n`;
-
-          try {
-            res.write(header);
-            res.write(frame);
-            res.write('\r\n');
-          } catch (_error) {
-            stopStream(false);
-            return;
-          }
-        }
-
-        if (isActive) {
-          setTimeout(sendFrame, snapshotInterval);
-        }
-      };
-
-      if (profileSelection !== undefined) {
-        device.fetchSnapshotForProfile(profileSelection, fetchSnapshotCallback);
-      } else {
-        device.fetchSnapshot(fetchSnapshotCallback);
-      }
-    };
-
-    mjpegStreams.set(streamId, {
-      abort: () => {
-        stopStream(true);
-      }
-    });
-
-    req.on('close', () => {
-      stopStream(false);
-    });
-
-    req.on('error', () => {
-      stopStream(false);
-    });
-
-    sendFrame();
+    // Cameras in the Camera List are published with their details, which
+    // requires a connection. They need not be discoverable for that.
+    await Promise.all(current.registry.list()
+      .filter((camera) => camera.config && !camera.isConnected)
+      .map((camera) => current.registry.ensureConnected(camera).catch((error: Error) => {
+        app.debug(`Failed to connect to ${camera.address}: ${error.message}`);
+      })));
   }
 
-  // Direct snapshot HTTP endpoint
-  function handleSnapshotRequest(req: HttpRequestLike, res: HttpResponseLike, query: UnknownRecord): void {
-    const address = getQueryString(query, 'address');
-    const profileSelection = getProfileSelectionToken(query as ChangeProfileParams);
-    if (!address) {
-      res.writeHead(400, { 'Content-Type': 'text/plain' });
-      res.end('Missing address parameter');
+  function handleConnected(current: PluginSession, camera: Camera, information: DeviceInformation | null): void {
+    if (session !== current) {
       return;
     }
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      res.writeHead(400, { 'Content-Type': 'text/plain' });
-      res.end(getErrorMessage(error));
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('Device not found or not connected');
-      return;
-    }
-
-    // If profile token specified, switch to that profile
-    if (profileSelection !== undefined) {
-      const profile = device.getProfile(profileSelection);
-      if (!profile) {
-        res.writeHead(404, { 'Content-Type': 'text/plain' });
-        res.end('Profile not found: ' + String(profileSelection));
-        return;
-      }
-    }
-
-    const fetchSnapshotCallback = (error: Error | null, result?: SnapshotResponse): void => {
-      if (error) {
-        res.writeHead(500, { 'Content-Type': 'text/plain' });
-        res.end('Failed to fetch snapshot: ' + (error.message || error));
-        return;
-      }
-
-      if (!result || !result.body) {
-        res.writeHead(502, { 'Content-Type': 'text/plain' });
-        res.end('Snapshot returned no data');
-        return;
-      }
-
-      const ct = getSnapshotContentType(result);
-      res.writeHead(200, {
-        'Content-Type': ct,
-        'Content-Length': result.body.length,
-        'Cache-Control': 'no-cache'
+    updateStatus(current);
+    if (current.isPublishing) {
+      publishCamera(camera, {
+        manufacturer: information?.Manufacturer || 'Unknown',
+        model: information?.Model || 'Unknown',
+        address: camera.address,
+        connected: true,
+        ...getImageUrls(camera)
       });
-      res.end(result.body);
-    };
-
-    if (profileSelection !== undefined) {
-      device.fetchSnapshotForProfile(profileSelection, fetchSnapshotCallback);
-    } else {
-      device.fetchSnapshot(fetchSnapshotCallback);
     }
   }
 
-  // Stream URIs endpoint
-  function handleStreamInfoRequest(req: HttpRequestLike, res: HttpResponseLike, query: UnknownRecord): void {
-    const address = getQueryString(query, 'address');
-    if (!address) {
-      sendJsonResponse(res, 400, { error: 'Missing address parameter' });
+  function handleConnectionLost(current: PluginSession, camera: Camera): void {
+    if (session !== current) {
       return;
     }
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      sendJsonResponse(res, 400, { error: getErrorMessage(error) });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendJsonResponse(res, 404, { error: 'Device not found' });
-      return;
-    }
-
-    const profiles = device.getProfileList();
-    const streams = profiles.map(p => ({
-      name: p.name,
-      token: p.token,
-      rtsp: p.stream.rtsp,
-      http: p.stream.http,
-      udp: p.stream.udp,
-      snapshot: p.snapshot,
-      video: p.video,
-      audio: p.audio
-    }));
-
-    sendJsonResponse(res, 200, { streams });
-  }
-
-  // Profiles endpoint
-  function handleProfilesRequest(req: HttpRequestLike, res: HttpResponseLike, query: UnknownRecord): void {
-    const address = getQueryString(query, 'address');
-    if (!address) {
-      sendJsonResponse(res, 400, { error: 'Missing address parameter' });
-      return;
-    }
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      sendJsonResponse(res, 400, { error: getErrorMessage(error) });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendJsonResponse(res, 404, { error: 'Device not found' });
-      return;
-    }
-
-    const profiles = device.getProfileList();
-    const currentProfile = device.getCurrentProfile();
-
-    sendJsonResponse(res, 200, {
-      profiles: profiles.map(p => ({
-        token: p.token,
-        name: p.name,
-        resolution: p.video && p.video.encoder ? {
-          width: p.video.encoder.resolution.width,
-          height: p.video.encoder.resolution.height
-        } : null,
-        framerate: p.video && p.video.encoder ? p.video.encoder.framerate : null,
-        encoding: p.video && p.video.encoder ? p.video.encoder.encoding : null
-      })),
-      current: currentProfile ? currentProfile.token : null
-    });
-  }
-
-  function wsServerConnection(conn: WsSocket, request: IncomingMessage): void {
-    conn.on('message', (message) => {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawDataToString(message));
-      } catch (error) {
-        app.debug('Invalid JSON received from WebSocket:', getErrorMessage(error));
-      }
-      if (!isRecord(parsed)) {
-        sendWsError(conn, 'Invalid JSON format');
-        return;
-      }
-
-      const method = getStringValue(parsed.method);
-      if (!isWsMethodId(method)) {
-        sendWsError(conn, `Unknown method: ${method || 'undefined'}`);
-        return;
-      }
-
-      try {
-        handleWsCommand(conn, request, method, isRecord(parsed.params) ? parsed.params : {});
-      } catch (error) {
-        app.debug(`WebSocket command ${method} failed:`, getErrorMessage(error));
-        sendWsResponse(conn, { id: method, error: 'Internal error' });
-      }
-    });
-
-    const forgetConnection = (): void => {
-      discoveryPendingConns = discoveryPendingConns.filter((pendingConn) => pendingConn !== conn);
-      cameraMovers.forget(conn);
-    };
-    conn.on('close', forgetConnection);
-    conn.on('error', (error) => {
-      forgetConnection();
-      app.debug('WebSocket error:', error.message);
-    });
-  }
-
-  function handleWsCommand(conn: WsSocket, request: IncomingMessage, method: WsMethodId, params: UnknownRecord): void {
-    const writePath = getWsWritePath(method, params);
-    // Whoever has set a camera in motion can stop it, too.
-    const isOwnStop = method === 'ptzStop' && cameraMovers.isMover(getStringValue(params.address) ?? '', conn);
-    if (writePath !== null && !isWsWriteAllowed(app.securityStrategy, request, writePath) && !isOwnStop) {
-      sendWsResponse(conn, { id: method, error: 'Unauthorized' });
-      return;
-    }
-
-    switch (method) {
-      case 'ping':
-        sendWsResponse(conn, { id: 'ping', result: 'pong' });
-        break;
-      case 'startDiscovery':
-        startDiscovery(conn);
-        break;
-      case 'connect':
-        connect(conn, params);
-        break;
-      case 'fetchSnapshot':
-        fetchSnapshot(conn, params);
-        break;
-      case 'ptzMove':
-        ptzMove(conn, params);
-        break;
-      case 'ptzStop':
-        ptzStop(conn, params);
-        break;
-      case 'ptzHome':
-        ptzHome(conn, params);
-        break;
-      case 'getProfiles':
-        getProfiles(conn, params);
-        break;
-      case 'changeProfile':
-        changeProfile(conn, params);
-        break;
-      case 'getStreams':
-        getStreams(conn, params);
-        break;
-      case 'getDeviceInfo':
-        getDeviceInfo(conn, params);
-        break;
+    app.debug(`Lost the connection to ${camera.address}`);
+    updateStatus(current);
+    if (current.isPublishing) {
+      publishCamera(camera, { address: camera.address, connected: false, ...getImageUrls(camera) });
     }
   }
 
-  function startDiscovery(conn: WsSocket): void {
-    onvif
-      .startProbe(ipAddress)
-      .then((deviceList) => {
-        if (!pluginRunning) {
-          return;
-        }
-        replaceDiscoveredDevices(deviceList, 'Discovery');
-        const res: WsResponse<DeviceSummaryMap> = { id: 'startDiscovery', result: buildDeviceSummaryMap() };
-        const allConns = collectDiscoveryRecipients(conn);
-        allConns.forEach((socketConn) => {
-          sendWsResponse(socketConn, res);
-        });
-      })
-      .catch((error) => {
-        if (!pluginRunning) {
-          return;
-        }
-        const inProgress = onvif._probeInProgress;
-        // If discovery is in progress, return cached devices if available
-        if (inProgress && Object.keys(discoveredDevices).length > 0) {
-          app.debug('Discovery in progress, returning cached devices');
-          sendWsResponse(conn, { id: 'startDiscovery', result: buildDeviceSummaryMap() });
-        } else if (inProgress) {
-          // No cached devices yet — queue this client behind one shared retry timer
-          discoveryPendingConns.push(conn);
-          if (!discoveryRetryTimer) {
-            app.debug('Discovery in progress, scheduling shared retry...');
-            discoveryRetryTimer = setTimeout(() => {
-              if (!pluginRunning) {
-                return;
-              }
-              discoveryRetryTimer = null;
-              const pending = discoveryPendingConns.splice(0);
-              if (pending.length > 0) {
-                discoveryPendingConns = pending.slice(1).filter((pendingConn) => pendingConn !== pending[0]);
-                startDiscovery(pending[0]);
-              }
-            }, 3000);
-          }
-        } else {
-          const allConns = collectDiscoveryRecipients(conn);
-          allConns.forEach((socketConn) => {
-            sendWsResponse(socketConn, { id: 'startDiscovery', error: getErrorMessage(error) });
-          });
-        }
-      });
-  }
-
-  function connect(conn: WsSocket, params: UnknownRecord): void {
-    const request = params as ConnectParams;
-    const address = getStringValue(request.address);
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      sendWsResponse(conn, {
-        id: 'connect',
-        error: getErrorMessage(error)
-      });
-      return;
-    }
-
-    if (!address) {
-      sendWsResponse(conn, {
-        id: 'connect',
-        error: 'Device address is required'
-      });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendWsResponse(conn, {
-        id: 'connect',
-        error: 'The specified device is not found: ' + address
-      });
-      return;
-    }
-
-    // Use per-camera credentials if available, otherwise use defaults
-    const camConfig = resolveCameraConfig(address);
-    const requestedUser = request.user;
-    const requestedPass = request.pass;
-    const hasRequestedUser = typeof requestedUser === 'string';
-    const hasRequestedPass = typeof requestedPass === 'string';
-    const configured = camConfig ? { user: camConfig.userName, pass: camConfig.password } : { user: userName, pass: password };
-    // Credentials that work must survive others connecting, which only requires
-    // permission to view, and attempts with credentials that do not.
-    const working = clientCredentials.get(device) ?? configured;
-    let credentials = working;
-    if (hasRequestedUser) {
-      credentials = { user: requestedUser, pass: hasRequestedPass ? requestedPass : '' };
-    } else if (hasRequestedPass) {
-      credentials = { user: configured.user, pass: requestedPass };
-    }
-    const isRequested = credentials !== working;
-
-    device.setAuth(credentials.user, credentials.pass);
-
-    device.init((error, result) => {
-      const res: WsResponse<ConnectResult> = { id: 'connect' };
-      if (error) {
-        res.error = error.message || error.toString();
-        if (isRequested) {
-          device.setAuth(working.user, working.pass);
-        } else if (isUnauthorized(error)) {
-          // They no longer work. Try the configured ones next time.
-          clientCredentials.delete(device);
-        }
-      } else {
-        if (isRequested) {
-          clientCredentials.set(device, credentials);
-        }
-        // Include additional info in result
-        const currentProfile = device.getCurrentProfile();
-
-        res.result = {
-          ...result,
-          streams: currentProfile ? currentProfile.stream : null,
-          mjpegUrl: `/plugins/signalk-onvif-camera/mjpeg?address=${encodeURIComponent(address)}`,
-          snapshotUrl: `/plugins/signalk-onvif-camera/snapshot?address=${encodeURIComponent(address)}`
-        };
-
-        // Publish to Signal K if enabled
-        if (enableSignalKIntegration && result) {
-          publishCameraToSignalK(address, result);
-        }
-      }
-      sendWsResponse(conn, res);
-    });
-  }
-
-  // Get available profiles for a device
-  function getProfiles(conn: WsSocket, params: UnknownRecord): void {
-    const address = getStringValue(params.address);
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      sendWsResponse(conn, { id: 'getProfiles', error: getErrorMessage(error) });
-      return;
-    }
-
-    if (!address) {
-      sendWsResponse(conn, { id: 'getProfiles', error: 'Device address is required' });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendWsResponse(conn, { id: 'getProfiles', error: 'Device not found' });
-      return;
-    }
-
-    const profiles = device.getProfileList();
-    const currentProfile = device.getCurrentProfile();
-
-    const res: WsResponse<ProfilesResult> = {
-      id: 'getProfiles',
-      result: {
-        profiles: profiles.map(p => ({
-          token: p.token,
-          name: p.name,
-          resolution: p.video && p.video.encoder ? {
-            width: p.video.encoder.resolution.width,
-            height: p.video.encoder.resolution.height
-          } : null,
-          framerate: p.video && p.video.encoder ? p.video.encoder.framerate : null,
-          bitrate: p.video && p.video.encoder ? p.video.encoder.bitrate : null,
-          encoding: p.video && p.video.encoder ? p.video.encoder.encoding : null
-        })),
-        current: currentProfile ? currentProfile.token : null
-      }
-    };
-    sendWsResponse(conn, res);
-  }
-
-  // Change the active profile for a device
-  function changeProfile(conn: WsSocket, params: UnknownRecord): void {
-    const request = params as ChangeProfileParams;
-    const address = getStringValue(request.address);
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      sendWsResponse(conn, { id: 'changeProfile', error: getErrorMessage(error) });
-      return;
-    }
-
-    if (!address) {
-      sendWsResponse(conn, { id: 'changeProfile', error: 'Device address is required' });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendWsResponse(conn, { id: 'changeProfile', error: 'Device not found' });
-      return;
-    }
-
-    const profileToken = getProfileSelectionToken(request);
-    if (profileToken === undefined) {
-      sendWsResponse(conn, { id: 'changeProfile', error: 'Profile token or index is required' });
-      return;
-    }
-    app.debug(`Changing profile for ${address} to token: ${String(profileToken)}`);
-
-    const newProfile = device.changeProfile(profileToken);
-
-    if (newProfile) {
-      app.debug(`Profile changed successfully. New profile: ${newProfile.name}, token: ${newProfile.token}`);
-      app.debug(`Snapshot URL: ${newProfile.snapshot}`);
-      const videoRes = newProfile.video && newProfile.video.encoder && newProfile.video.encoder.resolution;
-      app.debug(`Video resolution: ${videoRes ? videoRes.width : 'unknown'}x${videoRes ? videoRes.height : 'unknown'}`);
-
-      const res: WsResponse<{
-        token: string;
-        name: string;
-        stream: StreamInfo;
-        snapshot: string;
-        video: ProfileInfo['video'];
-      }> = {
-        id: 'changeProfile',
-        result: {
-          token: newProfile.token,
-          name: newProfile.name,
-          stream: newProfile.stream,
-          snapshot: newProfile.snapshot,
-          video: newProfile.video
-        }
-      };
-      sendWsResponse(conn, res);
-    } else {
-      app.debug(`Profile change failed - profile not found: ${profileToken}`);
-      sendWsResponse(conn, { id: 'changeProfile', error: 'Profile not found: ' + String(profileToken) });
-    }
-  }
-
-  // Get stream URIs for a device
-  function getStreams(conn: WsSocket, params: UnknownRecord): void {
-    const address = getStringValue(params.address);
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      sendWsResponse(conn, { id: 'getStreams', error: getErrorMessage(error) });
-      return;
-    }
-
-    if (!address) {
-      sendWsResponse(conn, { id: 'getStreams', error: 'Device address is required' });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendWsResponse(conn, { id: 'getStreams', error: 'Device not found' });
-      return;
-    }
-
-    const currentProfile = device.getCurrentProfile();
-    if (!currentProfile) {
-      sendWsResponse(conn, { id: 'getStreams', error: 'No profile selected' });
-      return;
-    }
-
-    const res: WsResponse<StreamsResult> = {
-      id: 'getStreams',
-      result: {
-        profile: currentProfile.name,
-        rtsp: currentProfile.stream.rtsp,
-        http: currentProfile.stream.http,
-        udp: currentProfile.stream.udp,
-        snapshot: currentProfile.snapshot,
-        mjpeg: `/plugins/signalk-onvif-camera/mjpeg?address=${encodeURIComponent(address)}`
-      }
-    };
-    sendWsResponse(conn, res);
-  }
-
-  // Get detailed device info
-  function getDeviceInfo(conn: WsSocket, params: UnknownRecord): void {
-    const address = getStringValue(params.address);
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      sendWsResponse(conn, { id: 'getDeviceInfo', error: getErrorMessage(error) });
-      return;
-    }
-
-    if (!address) {
-      sendWsResponse(conn, { id: 'getDeviceInfo', error: 'Device address is required' });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendWsResponse(conn, { id: 'getDeviceInfo', error: 'Device not found' });
-      return;
-    }
-
-    const info = device.getInformation();
-    const profiles = device.getProfileList();
-    const currentProfile = device.getCurrentProfile();
-    const hasPtz = !!device.services.ptz;
-    const hasEvents = !!device.services.events;
-
-    const res: WsResponse<DeviceInfoResult> = {
-      id: 'getDeviceInfo',
-      result: {
-        info,
-        hasPtz,
-        hasEvents,
-        profileCount: profiles.length,
-        currentProfile: currentProfile ? {
-          token: currentProfile.token,
-          name: currentProfile.name
-        } : null
-      }
-    };
-    sendWsResponse(conn, res);
-  }
-
-  // Get nickname for a camera address
-  function getCameraNickname(address: string): string {
-    const camConfig = resolveCameraConfig(address);
-    if (camConfig && camConfig.nickname) {
-      return camConfig.nickname;
-    }
-    // Fallback: convert IP to safe path name
-    return address.replace(/\./g, '_');
-  }
-
-  // Publish camera info to Signal K with nested values
-  function publishCameraToSignalK(address: string, deviceInfo: DeviceInformation): void {
-    if (!app.handleMessage) return;
-
-    const nickname = getCameraNickname(address);
-    const basePath = `sensors.camera.${nickname}`;
-
-    // Build nested value object with only snapshot and MJPEG paths
-    const cameraData = {
-      manufacturer: deviceInfo.Manufacturer || 'Unknown',
-      model: deviceInfo.Model || 'Unknown',
-      address: address,
-      connected: true,
-      snapshot: `/plugins/signalk-onvif-camera/snapshot?address=${encodeURIComponent(address)}`,
-      mjpeg: `/plugins/signalk-onvif-camera/mjpeg?address=${encodeURIComponent(address)}`
-    };
-
-    const delta = {
+  function publishCamera(camera: Camera, value: UnknownRecord): void {
+    app.handleMessage?.(plugin.id, {
       updates: [{
         source: { label: plugin.id },
         timestamp: new Date().toISOString(),
-        values: [{
-          path: basePath,
-          value: cameraData
-        }]
+        values: [{ path: `${CAMERA_BASE_PATH}.${camera.nickname}`, value }]
       }]
-    };
-
-    app.handleMessage(plugin.id, delta);
-  }
-
-  function fetchSnapshot(conn: WsSocket, params: UnknownRecord): void {
-    const request = params as FetchSnapshotParams;
-    const address = getStringValue(request.address);
-    const requestId = getStringValue(request.requestId);
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      sendWsResponse(conn, {
-        id: 'fetchSnapshot',
-        requestId,
-        error: getErrorMessage(error)
-      });
-      return;
-    }
-
-    if (!address) {
-      sendWsResponse(conn, {
-        id: 'fetchSnapshot',
-        requestId,
-        error: 'Device address is required'
-      });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendWsResponse(conn, {
-        id: 'fetchSnapshot',
-        requestId,
-        error: 'The specified device is not found: ' + address
-      });
-      return;
-    }
-
-    // If profile token specified, switch to that profile first
-    const profileSelection = getProfileSelectionToken(request);
-    const snapshotProfile = profileSelection !== undefined
-      ? device.getProfile(profileSelection)
-      : device.getCurrentProfile();
-    if (profileSelection !== undefined && !snapshotProfile) {
-      sendWsResponse(conn, {
-        id: 'fetchSnapshot',
-        requestId,
-        error: 'Profile not found: ' + String(profileSelection)
-      });
-      return;
-    }
-
-    // Log current profile being used for snapshot
-    const currentProfile = snapshotProfile;
-    if (currentProfile) {
-      app.debug(`Fetching snapshot - profile: ${currentProfile.name} (${currentProfile.token}), snapshot URL: ${currentProfile.snapshot}`);
-    }
-
-    const fetchSnapshotCallback = (error: Error | null, result?: SnapshotResponse): void => {
-      const res: WsResponse<string> = { id: 'fetchSnapshot', requestId };
-      if (error) {
-        res.error = error.message || error.toString();
-      } else if (!result || !result.body) {
-        res.error = 'Snapshot returned no data';
-      } else {
-        const ct = getSnapshotContentType(result);
-        const b64 = result.body.toString('base64');
-        res.result = 'data:' + ct + ';base64,' + b64;
-      }
-      sendWsResponse(conn, res);
-    };
-
-    if (profileSelection !== undefined) {
-      device.fetchSnapshotForProfile(profileSelection, fetchSnapshotCallback);
-    } else {
-      device.fetchSnapshot(fetchSnapshotCallback);
-    }
-  }
-
-  function ptzMove(conn: WsSocket, params: UnknownRecord): void {
-    try {
-      validatePTZCommand(params as PtzMoveParams);
-    } catch (error) {
-      sendWsResponse(conn, {
-        id: 'ptzMove',
-        error: getErrorMessage(error)
-      });
-      return;
-    }
-
-    const address = getStringValue(params.address);
-    if (!address) {
-      sendWsResponse(conn, {
-        id: 'ptzMove',
-        error: 'Device address is required'
-      });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendWsResponse(conn, {
-        id: 'ptzMove',
-        error: 'The specified device is not found: ' + address
-      });
-      return;
-    }
-    const finish = cameraMovers.begin(address, conn);
-    device.ptzMove(params, (error) => {
-      // Without an answer, the camera may well be moving.
-      finish(!error || (isNetworkError(error) && !isUnreachable(error)));
-      const res: WsResponse<boolean> = { id: 'ptzMove' };
-      if (error) {
-        res.error = error.toString();
-      } else {
-        res.result = true;
-      }
-      sendWsResponse(conn, res);
-    });
-  }
-
-  function ptzStop(conn: WsSocket, params: UnknownRecord): void {
-    const address = getStringValue(params.address);
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      sendWsResponse(conn, {
-        id: 'ptzStop',
-        error: getErrorMessage(error)
-      });
-      return;
-    }
-
-    if (!address) {
-      sendWsResponse(conn, {
-        id: 'ptzStop',
-        error: 'Device address is required'
-      });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendWsResponse(conn, {
-        id: 'ptzStop',
-        error: 'The specified device is not found: ' + address
-      });
-      return;
-    }
-    const finish = cameraMovers.begin(address, null);
-    device.ptzStop((error) => {
-      finish(!error);
-      const res: WsResponse<boolean> = { id: 'ptzStop' };
-      if (error) {
-        res.error = error.toString();
-      } else {
-        res.result = true;
-      }
-      sendWsResponse(conn, res);
-    });
-  }
-
-  function ptzHome(conn: WsSocket, params: UnknownRecord): void {
-    const address = getStringValue(params.address);
-    try {
-      validateDeviceAddress(address);
-    } catch (error) {
-      sendWsResponse(conn, {
-        id: 'ptzHome',
-        error: getErrorMessage(error)
-      });
-      return;
-    }
-
-    if (!address) {
-      sendWsResponse(conn, {
-        id: 'ptzHome',
-        error: 'Device address is required'
-      });
-      return;
-    }
-
-    const device = devices[address];
-    if (!device) {
-      sendWsResponse(conn, {
-        id: 'ptzHome',
-        error: 'The specified device is not found: ' + address
-      });
-      return;
-    }
-    if (!device.services.ptz) {
-      sendWsResponse(conn, {
-        id: 'ptzHome',
-        error: 'The specified device does not support PTZ.'
-      });
-      return;
-    }
-
-    const ptz = device.services.ptz;
-    const profile = device.getCurrentProfile();
-    if (!profile) {
-      sendWsResponse(conn, { id: 'ptzHome', error: 'No media profile selected' });
-      return;
-    }
-    const ptzParams = {
-      ProfileToken: profile.token,
-      Speed: 1
-    };
-    const finish = cameraMovers.begin(address, null);
-    ptz.gotoHomePosition(ptzParams, (error, _result) => {
-      finish(!error);
-      const res: WsResponse<boolean> = { id: 'ptzHome' };
-      if (error) {
-        res.error = error.toString();
-      } else {
-        res.result = true;
-      }
-      sendWsResponse(conn, res);
     });
   }
 
@@ -1951,6 +499,22 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
   // These handlers expose the same PTZ operations as the WebSocket API through
   // Signal K's standard PUT mechanism, giving external plugins and apps an easy
   // integration point that does not require the plugin's WebSocket protocol.
+  // External clients issue a PUT to
+  //   /signalk/v1/api/vessels/self/sensors/camera/ptz/{move,stop,home}
+  // (or send an equivalent delta put request) with a value carrying the target
+  // camera address.
+
+  // Signal K deregisters a plugin's PUT handlers when the plugin stops, so they
+  // are registered on every start(). This does not stack duplicates.
+  function registerPutHandlers(): void {
+    if (typeof app.registerPutHandler !== 'function') {
+      return;
+    }
+    app.registerPutHandler('vessels.self', `${PTZ_BASE_PATH}.move`, handlePtzMovePut, plugin.id);
+    app.registerPutHandler('vessels.self', `${PTZ_BASE_PATH}.stop`, handlePtzStopPut, plugin.id);
+    app.registerPutHandler('vessels.self', `${PTZ_BASE_PATH}.home`, handlePtzHomePut, plugin.id);
+    app.debug('Onvif Camera PTZ PUT handlers registered');
+  }
 
   // Coerce a PUT value into a params record. A bare string value is treated as
   // the camera address so callers can PUT just an address to stop/home a camera.
@@ -1958,85 +522,30 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     if (typeof value === 'string') {
       return { address: value };
     }
-    return isRecord(value) ? value : {};
+    return typeof value === 'object' && value !== null ? value as UnknownRecord : {};
   }
 
-  function makePutErrorResult(message: string, statusCode: number): PutHandlerResult {
-    return { state: 'COMPLETED', statusCode, message };
-  }
+  const PTZ_ERROR_STATUS = { 'unreachable': 502, 'unsupported': 405, 'no-profile': 409, 'closed': 503, 'replaced': 409 };
 
-  // Resolve a connected, PTZ-capable device for the given address, connecting it
-  // on demand when it has been discovered but not yet initialised. Invokes the
-  // callback with either an error (carrying a suitable HTTP status code) or a
-  // ready device whose current media profile and PTZ service are available.
-  function ensurePtzDevice(
-    address: string,
-    callback: (error: PutHandlerResult | null, device?: OnvifDeviceLike) => void
-  ): void {
-    const device = devices[address];
-    if (!device) {
-      callback(makePutErrorResult('The specified device is not found: ' + address, 404));
-      return;
+  // Shared PUT flow: find the camera, run the PTZ command, which connects to the
+  // camera first if necessary, and translate the outcome into a PUT result.
+  function runPtzPut(address: string, send: (camera: Camera) => Promise<void>, callback: PutHandlerCallback): PutHandlerResult {
+    if (!session) {
+      return toPutResult(new PutError('The plugin is not running', 503));
     }
-
-    const finish = (readyDevice: OnvifDeviceLike): void => {
-      if (!readyDevice.services.ptz) {
-        callback(makePutErrorResult('The specified device does not support PTZ.', 405));
-        return;
-      }
-      if (!readyDevice.getCurrentProfile()) {
-        callback(makePutErrorResult('No media profile selected', 409));
-        return;
-      }
-      callback(null, readyDevice);
-    };
-
-    // Already initialised (connected) devices expose a current profile.
-    if (device.getCurrentProfile()) {
-      finish(device);
-      return;
+    const camera = session.registry.find(address);
+    if (!camera) {
+      return toPutResult(new PutError('The specified device is not found: ' + address, 404));
     }
-
-    // Auto-connect using per-camera or default credentials before commanding.
-    const camConfig = resolveCameraConfig(address);
-    const authUser = camConfig ? camConfig.userName : userName;
-    const authPass = camConfig ? camConfig.password : password;
-    device.setAuth(authUser, authPass);
-    device.init((initError) => {
-      if (!pluginRunning) {
-        callback(makePutErrorResult('Plugin is stopping', 503));
-        return;
-      }
-      if (initError) {
-        callback(makePutErrorResult('Failed to connect to camera ' + address + ': ' + getErrorMessage(initError), 502));
-        return;
-      }
-      finish(device);
-    });
-  }
-
-  // Shared PUT flow: validate the address, resolve a ready device, run the PTZ
-  // action and translate its node-style result into a PUT handler result.
-  function runPtzPut(
-    address: string,
-    action: (device: OnvifDeviceLike, done: (error: Error | null) => void) => void,
-    callback: PutHandlerCallback
-  ): void {
-    ensurePtzDevice(address, (readyError, device) => {
-      if (readyError || !device) {
-        callback(readyError || makePutErrorResult('Device not available', 502));
-        return;
-      }
-      const finish = cameraMovers.begin(address, null);
-      action(device, (actionError) => {
-        finish(!actionError);
-        if (actionError) {
-          callback(makePutErrorResult(getErrorMessage(actionError), 502));
-        } else {
-          callback({ state: 'COMPLETED', statusCode: 200 });
-        }
-      });
-    });
+    // Once accepted, this caller's command must outlive the connection of the
+    // WebSocket client that moved the camera before.
+    ptzOperators.run(camera, { client: null }, () => send(camera))
+      .then((): PutHandlerResult => ({ state: 'COMPLETED', statusCode: 200 }), (error: Error) => toPutResult(error instanceof PtzError
+        ? new PutError(error.reason === 'unreachable' ? `Failed to connect to camera ${address}: ${error.message}` : error.message, PTZ_ERROR_STATUS[error.reason])
+        : error))
+      .then(callback)
+      .catch((error: Error) => app.debug('Failed to report a PUT result:', error.message));
+    return { state: 'PENDING' };
   }
 
   // PUT sensors.camera.ptz.move
@@ -2046,37 +555,21 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     try {
       command = validatePTZCommand(normalizePtzPutValue(value));
     } catch (error) {
-      return makePutErrorResult(getErrorMessage(error), 400);
+      return toPutResult(new PutError((error as Error).message, 400));
     }
-
-    const address = getStringValue(command.address);
-    if (!address) {
-      return makePutErrorResult('Device address is required', 400);
-    }
-
-    runPtzPut(address, (device, done) => {
-      device.ptzMove(command, done);
-    }, callback);
-    return { state: 'PENDING' };
+    return runPtzPut(command.address as string, (camera) => camera.ptz.move(command), callback);
   }
 
   // PUT sensors.camera.ptz.stop
   // value: { address } (or a bare address string) — stop pan/tilt/zoom.
   function handlePtzStopPut(_context: string, _path: string, value: unknown, callback: PutHandlerCallback): PutHandlerResult {
-    const params = normalizePtzPutValue(value);
     let address: string;
     try {
-      address = validateDeviceAddress(getStringValue(params.address));
+      address = validateDeviceAddress(normalizePtzPutValue(value).address);
     } catch (error) {
-      return makePutErrorResult(getErrorMessage(error), 400);
+      return toPutResult(new PutError((error as Error).message, 400));
     }
-
-    runPtzPut(address, (device, done) => {
-      device.ptzStop((stopError) => {
-        done(stopError);
-      });
-    }, callback);
-    return { state: 'PENDING' };
+    return runPtzPut(address, (camera) => camera.ptz.stop(), callback);
   }
 
   // PUT sensors.camera.ptz.home
@@ -2085,29 +578,16 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     const params = normalizePtzPutValue(value);
     let address: string;
     try {
-      address = validateDeviceAddress(getStringValue(params.address));
+      address = validateDeviceAddress(params.address);
     } catch (error) {
-      return makePutErrorResult(getErrorMessage(error), 400);
+      return toPutResult(new PutError((error as Error).message, 400));
     }
-
-    const speed = typeof params.speed === 'number' ? params.speed : 1;
-
-    runPtzPut(address, (device, done) => {
-      const ptz = device.services.ptz;
-      const profile = device.getCurrentProfile();
-      if (!ptz || !profile) {
-        done(new Error('No media profile selected'));
-        return;
-      }
-      ptz.gotoHomePosition({ ProfileToken: profile.token, Speed: speed }, (homeError) => {
-        done(homeError);
-      });
-    }, callback);
-    return { state: 'PENDING' };
+    const { speed } = params;
+    if (speed !== undefined && !(typeof speed === 'number' && speed >= 0 && speed <= 1)) {
+      return toPutResult(new PutError('Speed must be between 0 and 1', 400));
+    }
+    return runPtzPut(address, (camera) => camera.ptz.home(speed), callback);
   }
 
   return plugin;
 };
-
-// Exposed for unit testing of the Camera List address matching logic.
-module.exports.normalizeAddressKey = normalizeAddressKey;

@@ -4,6 +4,7 @@
 
 import type { UnknownRecord } from '../types';
 
+const net = require('net') as typeof import('net');
 const config = require('../config/defaults');
 
 interface SpeedParams extends UnknownRecord {
@@ -50,6 +51,21 @@ function isValidIP(ip: unknown): ip is string {
 }
 
 /**
+ * Validate a camera address: an IP address or host name, optionally with a port
+ */
+function isValidAddress(address: string): boolean {
+  if (net.isIPv6(address.replace(/^\[([^\]]+)\](:\d{1,5})?$/, '$1'))) {
+    return true;
+  }
+  // A host name may end with a dot, which says that it is complete.
+  const host = address.replace(/:\d{1,5}$/, '').replace(/\.$/, '');
+  if (/^[\d.]+$/.test(host)) {
+    return isValidIP(host);
+  }
+  return host.length <= 253 && host.split('.').every((label) => /^[a-z0-9_-]{1,63}$/i.test(label));
+}
+
+/**
  * Validate port number
  */
 function isValidPort(port: unknown): port is number {
@@ -75,8 +91,8 @@ function validateDeviceAddress(address: unknown): string {
   if (typeof address !== 'string') {
     throw new ValidationError('Device address must be a string', 'address');
   }
-  if (!isValidIP(address)) {
-    throw new ValidationError('Invalid IP address format', 'address');
+  if (!isValidAddress(address)) {
+    throw new ValidationError('Invalid device address format', 'address');
   }
   return address;
 }
@@ -127,6 +143,8 @@ function validatePTZCommand(params: unknown): PTZCommandParams {
     if (typeof command.timeout !== 'number' || command.timeout < 1 || command.timeout > 300) {
       throw new ValidationError('Timeout must be between 1 and 300 seconds', 'timeout');
     }
+    // Cameras are told in whole seconds.
+    return { ...command, timeout: Math.ceil(command.timeout) };
   }
 
   return command;
