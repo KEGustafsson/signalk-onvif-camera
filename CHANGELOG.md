@@ -28,8 +28,8 @@
 - v1.3.2: changelog included to tarball
 - v1.4.0:
   - Security: the camera WebSocket now requires a Signal K login when server security is enabled. Previously anyone who could reach the server could view and move cameras. All users should upgrade
-  - When upgrading, check the cameras in the Camera List whose address has a port. Exactly that port is used now, and the user name and password of the entry only for that port. Leave the port out to let the plugin find it
-  - When upgrading a server with several networks: cameras are searched for on all of them, unless the plugin configuration has the IP address of the server on one network
+  - When upgrading, check the cameras in the Camera List whose address has a port. Exactly that port is used now, and the user name and password of the entry only for that port. Leave the port out to let the plugin find it. The port of an `rtsp://` address is still ignored
+  - When upgrading a server with several networks: cameras are searched for on all of them if the IP address of the server is left empty in the plugin configuration. With an address, only its network is searched, or the default one if the server no longer has that address
   - Read-only and read/write users can open the image and video URLs of cameras on servers that support per-route access levels (2.31+)
   - The camera is stopped within seconds when the client that is moving it disconnects or loses the network
   - The webapp asks the user to log in when that is required
