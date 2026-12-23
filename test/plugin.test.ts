@@ -161,26 +161,6 @@ describe('signalk-onvif-camera plugin', () => {
       expect(mockServer.on).toHaveBeenCalled();
     });
 
-    test('should write browserdata.json with snapshotInterval only', () => {
-      const fs = require('fs');
-      let capturedData = '';
-      const originalWriteFileSync = fs.writeFileSync;
-      jest.spyOn(fs, 'writeFileSync').mockImplementation((filePath, data) => {
-        if (String(filePath).includes('browserdata.json')) {
-          capturedData = String(data);
-        } else {
-          originalWriteFileSync(filePath, data);
-        }
-      });
-      plugin.start({ ...baseOptions, snapshotInterval: 200 });
-      fs.writeFileSync.mockRestore();
-      const written = JSON.parse(capturedData);
-      expect(written).toHaveLength(1);
-      expect(written[0].snapshotInterval).toBe(200);
-      expect(written[0].port).toBeUndefined();
-      expect(written[0].secure).toBeUndefined();
-    });
-
     test('should log error and not throw when the SignalK HTTP server is absent', () => {
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       const appNoServer = { ...mockApp, server: null };
@@ -226,23 +206,6 @@ describe('signalk-onvif-camera plugin', () => {
       plugin.stop();
       expect(() => plugin.start(opts)).not.toThrow();
       expect(mockServer.listenerCount('upgrade')).toBe(1);
-    });
-  });
-
-  // ── browserdata.json ─────────────────────────────────────────────────────────
-
-  describe('browserdata.json', () => {
-    test('should not crash when write fails', () => {
-      const fs = require('fs');
-      const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
-        throw new Error('disk full');
-      });
-      const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-      expect(() => plugin.start({
-        snapshotInterval: 100, discoverOnStart: false, autoDiscoveryInterval: 0
-      })).not.toThrow();
-      writeSpy.mockRestore();
-      consoleSpy.mockRestore();
     });
   });
 

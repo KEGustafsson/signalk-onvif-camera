@@ -1,6 +1,6 @@
 node_modules
-dist
-public
+/dist
+/public
 coverage
 .eslintcache
 cert

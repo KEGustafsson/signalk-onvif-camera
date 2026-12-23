@@ -4,7 +4,7 @@
     "module": "commonjs",
     "moduleResolution": "node",
     "moduleDetection": "force",
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "rootDir": ".",
     "outDir": "dist",
     "declaration": true,
@@ -15,7 +15,7 @@
     "forceConsistentCasingInFileNames": true,
     "strict": true,
     "skipLibCheck": true,
-    "types": ["node", "jest", "jquery"]
+    "types": ["node", "jest"]
   },
   "include": [
     "index.ts",

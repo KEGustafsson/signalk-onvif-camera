@@ -13,6 +13,7 @@ import type {
   DeviceServices,
   NodeStyleCallback,
   ProfileInfo,
+  PtzPreset,
   SnapshotResponse,
   SoapCommandResult,
   UnknownRecord,
@@ -90,6 +91,10 @@ interface OnvifDeviceState extends EventEmitter {
   ptzMove(params: PtzMoveParams, callback?: VoidCallback): Promise<void> | void;
   ptzStop(callback?: NodeStyleCallback<SoapCommandResult>, profileToken?: string): Promise<SoapCommandResult> | void;
   ptzHome(speed?: number, callback?: VoidCallback): Promise<void> | void;
+  getPtzPresets(): Promise<PtzPreset[]>;
+  gotoPtzPreset(token: string): Promise<void>;
+  savePtzPreset(name: string): Promise<void>;
+  removePtzPreset(token: string): Promise<void>;
   _getPtz(): { service: PtzServiceInstance; profileToken: string };
   setAuth(user?: string, pass?: string): void;
   init(callback?: NodeStyleCallback<DeviceInformation | null>): Promise<DeviceInformation | null> | void;
@@ -584,6 +589,36 @@ OnvifDevice.prototype.ptzHome = function (this: OnvifDeviceState, speed?: number
   }).catch((error: Error) => {
     callback(error);
   });
+};
+
+/* ------------------------------------------------------------------
+* PTZ presets: saved positions, identified by a token
+* ---------------------------------------------------------------- */
+OnvifDevice.prototype.getPtzPresets = async function (this: OnvifDeviceState) {
+  const { service, profileToken } = this._getPtz();
+  const result = await service.getPresets({ ProfileToken: profileToken });
+  const presets = toRecord(result['data']['GetPresetsResponse'])?.['Preset'];
+  return (Array.isArray(presets) ? presets : [presets])
+    .map((preset) => {
+      const token = toStringValue(toRecord(toRecord(preset)?.['$'])?.['token']);
+      return { token, name: unwrapTextValue(toRecord(preset)?.['Name']) || token };
+    })
+    .filter(({ token }) => token !== '');
+};
+
+OnvifDevice.prototype.gotoPtzPreset = async function (this: OnvifDeviceState, token: string) {
+  const { service, profileToken } = this._getPtz();
+  await service.gotoPreset({ ProfileToken: profileToken, PresetToken: token });
+};
+
+OnvifDevice.prototype.savePtzPreset = async function (this: OnvifDeviceState, name: string) {
+  const { service, profileToken } = this._getPtz();
+  await service.setPreset({ ProfileToken: profileToken, PresetName: name });
+};
+
+OnvifDevice.prototype.removePtzPreset = async function (this: OnvifDeviceState, token: string) {
+  const { service, profileToken } = this._getPtz();
+  await service.removePreset({ ProfileToken: profileToken, PresetToken: token });
 };
 
 /* ------------------------------------------------------------------

@@ -24,6 +24,8 @@ export interface CameraEndpoint {
 }
 
 export interface CameraConfig extends CameraEndpoint {
+  /** The address as it was entered. */
+  address: string;
   /** The IP addresses the host name resolves to, once known. */
   resolvedHosts?: string[];
   /** The display name, or null to use the name the camera reports. */
@@ -31,6 +33,9 @@ export interface CameraConfig extends CameraEndpoint {
   /** Unique, valid Signal K path segment. */
   nickname: string;
   credentials: Credentials;
+  /** The entry's own user name, or null when it uses the default one. */
+  userName: string | null;
+  hasPassword: boolean;
 }
 
 const DEVICE_SERVICE_PATH = '/onvif/device_service';
@@ -145,12 +150,15 @@ export function parseCameraList(list: unknown, defaults: Credentials, log: (mess
     const name = toText(entry.name);
     configs.push({
       ...endpoint,
+      address,
       name: name || null,
       nickname: createNickname(toText(entry.nickname) || name || address, endpoint.host, nicknames),
       credentials: {
         user: typeof entry.userName === 'string' ? entry.userName : defaults.user,
         pass: typeof entry.password === 'string' ? entry.password : defaults.pass
-      }
+      },
+      userName: typeof entry.userName === 'string' ? entry.userName : null,
+      hasPassword: typeof entry.password === 'string'
     });
   });
   return configs;
@@ -185,6 +193,13 @@ export async function resolveCameraHosts(configs: CameraConfig[]): Promise<void>
     })
   ]);
   clearTimeout(timer);
+}
+
+/** Carries over the IP addresses of host names that have been looked up before. */
+export function keepResolvedHosts(configs: CameraConfig[], known: CameraConfig[]): void {
+  configs.forEach((config) => {
+    config.resolvedHosts = known.find(({ host }) => host === config.host)?.resolvedHosts;
+  });
 }
 
 function isConfiguredHost(config: CameraConfig, url: URL): boolean {

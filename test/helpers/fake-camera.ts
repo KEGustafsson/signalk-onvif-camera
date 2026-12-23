@@ -41,17 +41,20 @@ function md5(value: string): string {
   return createHash('md5').update(value).digest('hex');
 }
 
-function unescapeXml(value: string): string {
-  return value
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
+const XML_ENTITIES = [['&', '&amp;'], ['<', '&lt;'], ['>', '&gt;'], ['"', '&quot;'], ["'", '&apos;']];
+
+function escapeXml(text: string): string {
+  return XML_ENTITIES.reduce((result, [character, entity]) => result.replaceAll(character, entity), text);
+}
+
+function unescapeXml(text: string): string {
+  return XML_ENTITIES.reduceRight((result, [character, entity]) => result.replaceAll(entity, character), text);
 }
 
 export class FakeCamera {
   public readonly requests: FakeCameraRequest[] = [];
+  /** Names of the saved positions, by token. */
+  public readonly presets = new Map<string, string>([['1', 'Dock']]);
   /** Milliseconds a SOAP operation takes before the camera carries it out. */
   public readonly latency: Record<string, number> = {};
   /** SOAP operations that have been requested but not carried out yet. */
@@ -180,7 +183,7 @@ export class FakeCamera {
       request.socket.destroy();
       return;
     }
-    this.sendSoap(response, 200, this.soapResponse(action));
+    this.sendSoap(response, 200, this.soapResponse(action, body));
   }
 
   private sendSoap(response: ServerResponse, status: number, body: string): void {
@@ -190,7 +193,7 @@ export class FakeCamera {
     response.end(xml);
   }
 
-  private soapResponse(action: string): string {
+  private soapResponse(action: string, body: string): string {
     const base = this.options.reportedOrigin ?? `http://127.0.0.1:${this.port}`;
     switch (action) {
       case 'GetSystemDateAndTime': {
@@ -219,6 +222,18 @@ export class FakeCamera {
         return '<GetStreamUriResponse><MediaUri><Uri>rtsp://127.0.0.1:554/main</Uri></MediaUri></GetStreamUriResponse>';
       case 'GetSnapshotUri':
         return `<GetSnapshotUriResponse><MediaUri><Uri>${base}/snapshot.jpg</Uri></MediaUri></GetSnapshotUriResponse>`;
+      case 'GetPresets':
+        return '<GetPresetsResponse>' + Array.from(this.presets, ([token, name]) => (
+          `<Preset token="${escapeXml(token)}"><Name>${escapeXml(name)}</Name></Preset>`
+        )).join('') + '</GetPresetsResponse>';
+      case 'SetPreset': {
+        const token = String(Math.max(0, ...Array.from(this.presets.keys(), Number)) + 1);
+        this.presets.set(token, unescapeXml(body.match(/<tptz:PresetName>(.*?)</)?.[1] ?? ''));
+        return `<SetPresetResponse><PresetToken>${token}</PresetToken></SetPresetResponse>`;
+      }
+      case 'RemovePreset':
+        this.presets.delete(unescapeXml(body.match(/<tptz:PresetToken>(.*?)</)?.[1] ?? ''));
+        return '<RemovePresetResponse/>';
       default:
         return `<${action}Response/>`;
     }

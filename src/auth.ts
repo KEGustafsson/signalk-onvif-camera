@@ -1,4 +1,5 @@
 const LOGIN_STATUS_URL = '/skServer/loginStatus';
+export const LOGIN_URL = '/admin/#/login';
 
 /**
  * Whether a Signal K login status means the visitor must log in before the

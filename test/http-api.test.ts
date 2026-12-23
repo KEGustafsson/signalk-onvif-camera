@@ -72,6 +72,7 @@ describe('HTTP API', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toBe('image/jpeg');
       expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(response.headers.get('x-captured-at')).toMatch(/^\d{13}$/);
       expect(Buffer.from(await response.arrayBuffer())).toEqual(JPEG_FRAME);
     });
 
@@ -156,14 +157,15 @@ describe('HTTP API', () => {
       expect(viewer.headers['content-type']).toBe('multipart/x-mixed-replace; boundary=mjpegboundary');
       let data = Buffer.alloc(0);
       viewer.on('data', (chunk: Buffer) => { data = Buffer.concat([data, chunk]); });
-      const frame = Buffer.concat([
-        Buffer.from(`Content-Type: image/jpeg\r\nContent-Length: ${JPEG_FRAME.length}\r\n\r\n`),
-        JPEG_FRAME,
-        Buffer.from('\r\n--mjpegboundary\r\n')
-      ]);
-      const expected = Buffer.concat([Buffer.from('--mjpegboundary\r\n'), frame, frame]);
-      await waitFor(() => data.length >= expected.length);
-      expect(data.subarray(0, expected.length)).toEqual(expected);
+      const frame = [
+        `Content-Type: image/jpeg\r\nContent-Length: ${JPEG_FRAME.length}\r\nX-Captured-At: <time>\r\n\r\n`,
+        JPEG_FRAME.toString('latin1'),
+        '\r\n--mjpegboundary\r\n'
+      ].join('');
+      const received = (): string => data.toString('latin1').replace(/(X-Captured-At: )\d{13}/g, '$1<time>');
+      const expected = `--mjpegboundary\r\n${frame}${frame}`;
+      await waitFor(() => received().length >= expected.length);
+      expect(received().slice(0, expected.length)).toBe(expected);
     });
 
     test('goes on when a camera comes back, even if it had been forgotten', async () => {

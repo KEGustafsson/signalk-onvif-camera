@@ -1,7 +1,8 @@
 import { EventEmitter } from 'events';
 
 import { startMjpegStream } from '../lib/mjpeg-stream';
-import type { HttpResponseLike, SnapshotResponse } from '../lib/types';
+import type { Frame } from '../lib/frame-broker';
+import type { HttpResponseLike } from '../lib/types';
 
 class StubResponse extends EventEmitter {
   public isFull = false;
@@ -22,11 +23,11 @@ class StubResponse extends EventEmitter {
   }
 }
 
-const frame: SnapshotResponse = { headers: { 'content-type': 'image/png' }, body: Buffer.from('image') };
+const frame: Frame = { headers: { 'content-type': 'image/png' }, body: Buffer.from('image'), capturedAt: 1234 };
 
 describe('startMjpegStream', () => {
   let response: StubResponse;
-  let getFrame: jest.Mock<Promise<SnapshotResponse> | null, []>;
+  let getFrame: jest.Mock<Promise<Frame> | null, []>;
   let onEnd: jest.Mock;
 
   function start(): ReturnType<typeof startMjpegStream> {
@@ -49,7 +50,7 @@ describe('startMjpegStream', () => {
     start();
     await jest.advanceTimersByTimeAsync(1000);
     expect(response.frameCount).toBe(10);
-    expect(response.chunks.join('')).toContain('Content-Type: image/png\r\nContent-Length: 5\r\n\r\nimage\r\n--mjpegboundary\r\n');
+    expect(response.chunks.join('')).toContain('Content-Type: image/png\r\nContent-Length: 5\r\nX-Captured-At: 1234\r\n\r\nimage\r\n--mjpegboundary\r\n');
   });
 
   test('waits for a slow viewer, then continues with a current image', async () => {

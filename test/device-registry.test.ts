@@ -181,6 +181,22 @@ describe('DeviceRegistry', () => {
       expect(registry.list().map(({ nickname }) => nickname)).toEqual(['cam_a_local', 'cam_a_local_2', 'cam_a_local_3', 'camera_ptz']);
     });
 
+    test('accept no more commands once they have been removed', async () => {
+      const registry = create([{ address: '10.0.0.1' }]);
+      const camera = get(registry, '10.0.0.1');
+      const waiting = expect(camera.ptz.move({ speed: { x: 1 } })).rejects.toMatchObject({ reason: 'closed' });
+      registry.reconfigure([]);
+      await waiting;
+      expect(registry.list()).toEqual([]);
+    });
+
+    test('keep distinct nicknames when the Camera List changes', () => {
+      const registry = create();
+      registry.update([found('http://10.0.0.1/onvif'), found('http://10.0.0.2/onvif')]);
+      registry.reconfigure(parseCameraList([{ address: '10.0.0.2', nickname: '10_0_0_1' }], defaultCredentials, () => undefined));
+      expect(registry.list().map(({ nickname }) => nickname)).toEqual(['10_0_0_1_2', '10_0_0_1']);
+    });
+
     test('get another address when the port in it has changed', () => {
       const registry = create();
       const first = found('http://10.0.0.1:8001/onvif', 'a');
@@ -404,6 +420,48 @@ describe('DeviceRegistry', () => {
       expect(onConnectionLost).not.toHaveBeenCalled();
     });
 
+    test('keep credentials that a client has entered when other cameras are changed', async () => {
+      const registry = create([{ address: '10.0.0.1' }]);
+      const camera = get(registry, '10.0.0.1');
+      const connecting = registry.connect(camera, { user: 'guest', pass: 'g' });
+      StubDevice.last.finishInit(null);
+      await connecting;
+      const { device } = camera;
+      registry.reconfigure(parseCameraList([{ address: '10.0.0.1', name: 'Bow' }, { address: '10.0.0.2' }], defaultCredentials, () => undefined));
+      expect(camera.device).toBe(device);
+      void registry.connect(camera);
+      expect(StubDevice.last.auth).toEqual(['guest', 'g']);
+    });
+
+    test('are not used any more once their credentials have been removed', async () => {
+      const onConnectionLost = jest.fn();
+      const registry = create([{ address: '10.0.0.1', userName: 'bow', password: 'x' }], { onConnectionLost });
+      registry.update([found('http://10.0.0.1/onvif', 'a')]);
+      const camera = get(registry, '10.0.0.1');
+      const connecting = registry.connect(camera);
+      StubDevice.last.finishInit(null);
+      await connecting;
+      registry.reconfigure([]);
+      expect(StubDevice.last.auth).toEqual(['default', 'pw']);
+      StubDevice.last.finishInit(new UnauthorizedError('401'));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(registry.getStatus(camera).status).toBe('unauthorized');
+      expect(onConnectionLost).toHaveBeenCalledTimes(1);
+    });
+
+    test('do not bring back credentials that have been changed in the Camera List', async () => {
+      const registry = create([{ address: '10.0.0.1', userName: 'old', password: '' }]);
+      const camera = get(registry, '10.0.0.1');
+      const outdated = registry.connect(camera);
+      const device = StubDevice.last;
+      registry.reconfigure(parseCameraList([{ address: '10.0.0.1', userName: 'new', password: '' }], defaultCredentials, () => undefined));
+      device.finishInit(null);
+      await outdated;
+      expect(camera.isConnected).toBe(false);
+      void registry.ensureConnected(camera);
+      expect(StubDevice.last.auth).toEqual(['new', '']);
+    });
+
     test('are tried ever less often with a password that the camera rejects', async () => {
       const registry = create([{ address: '10.0.0.1' }]);
       const camera = get(registry, '10.0.0.1');
@@ -530,6 +588,23 @@ describe('DeviceRegistry', () => {
         // It works again, so the time of the server was just wrong before.
         registry.markFailed(camera, new UnauthorizedError('Sender not authorized'));
         expect(StubDevice.created).toHaveLength(count + 1);
+      });
+
+      test('are tried again long after a password was rejected, in case it was corrected', async () => {
+        const count = StubDevice.created.length;
+        registry.markFailed(camera, new UnauthorizedError('401 Unauthorized'));
+        await answer(count, new UnauthorizedError('401 Unauthorized'));
+        expect(registry.getStatus(camera).status).toBe('unauthorized');
+
+        now += 299000;
+        registry.retryRejected();
+        expect(registry.getStatus(camera).status).toBe('unauthorized');
+        now += 1000;
+        registry.retryRejected();
+        expect(registry.getStatus(camera).status).toBe('connecting');
+        StubDevice.last.finishInit(null);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(registry.getStatus(camera).status).toBe('connected');
       });
     });
 

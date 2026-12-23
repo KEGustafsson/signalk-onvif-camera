@@ -11,7 +11,7 @@ import type { HttpRequestLike, HttpResponseLike, UnknownRecord } from './types';
 
 const { ClientError, getProfileSelection, getSnapshot } = require('./camera-service') as typeof import('./camera-service');
 const { EmptyFrameError } = require('./frame-broker') as typeof import('./frame-broker');
-const { startMjpegStream } = require('./mjpeg-stream') as typeof import('./mjpeg-stream');
+const { CAPTURE_TIME_HEADER, startMjpegStream } = require('./mjpeg-stream') as typeof import('./mjpeg-stream');
 const { validateDeviceAddress } = require('./utils/validation') as { validateDeviceAddress(address: unknown): string };
 
 type RouteHandler = (req: HttpRequestLike, res: HttpResponseLike) => void;
@@ -110,6 +110,7 @@ export class HttpApi {
       'Content-Type': String(frame.headers['content-type'] ?? 'image/jpeg'),
       'Content-Length': frame.body.length,
       'Cache-Control': 'no-cache',
+      [CAPTURE_TIME_HEADER]: frame.capturedAt,
       'X-Content-Type-Options': 'nosniff'
     });
     res.end(frame.body);

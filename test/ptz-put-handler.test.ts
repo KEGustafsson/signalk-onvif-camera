@@ -35,7 +35,8 @@ describe('PTZ PUT API', () => {
     expect(harness.app.registerPutHandler.mock.calls.map((call) => call.slice(0, 2))).toEqual(Array(2).fill([
       ['vessels.self', 'sensors.camera.ptz.move'],
       ['vessels.self', 'sensors.camera.ptz.stop'],
-      ['vessels.self', 'sensors.camera.ptz.home']
+      ['vessels.self', 'sensors.camera.ptz.home'],
+      ['vessels.self', 'sensors.camera.ptz.preset']
     ]).flat());
   });
 
@@ -53,6 +54,15 @@ describe('PTZ PUT API', () => {
   test('accepts the address as it is written in the Camera List', async () => {
     await setUp();
     await expect(harness.put('stop', `${ADDRESS}:${camera.port}`)).resolves.toEqual(OK);
+  });
+
+  test('goes to a saved position by name or token', async () => {
+    await setUp();
+    await expect(harness.put('preset', { address: ADDRESS, preset: 'dock' })).resolves.toEqual(OK);
+    await expect(harness.put('preset', { address: ADDRESS, preset: '1' })).resolves.toEqual(OK);
+    expect(bodyOf('GotoPreset')).toContain('<tptz:PresetToken>1</tptz:PresetToken>');
+    await expect(harness.put('preset', { address: ADDRESS, preset: 'nowhere' })).resolves.toMatchObject({ statusCode: 404 });
+    await expect(harness.put('preset', { address: ADDRESS })).resolves.toMatchObject({ statusCode: 400 });
   });
 
   test('passes the requested speed for going home', async () => {
@@ -87,6 +97,7 @@ describe('PTZ PUT API', () => {
   test('answers 405 for a camera without PTZ', async () => {
     await setUp({ ptz: false });
     await expect(harness.put('move', { address: ADDRESS })).resolves.toMatchObject({ statusCode: 405 });
+    await expect(harness.put('preset', { address: ADDRESS, preset: 'dock' })).resolves.toMatchObject({ statusCode: 405 });
   });
 
   test('does not make a stop wait for outdated moves', async () => {

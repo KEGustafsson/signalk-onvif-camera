@@ -35,7 +35,7 @@ export interface PtzChannelOptions {
 }
 
 interface Command {
-  kind: 'move' | 'stop' | 'home';
+  kind: 'move' | 'stop' | 'goto';
   prepare(): Promise<void>;
   send(device: OnvifDeviceLike, profileToken: string): Promise<void>;
   /** Asked when it is the command's turn. By default, it is needed. */
@@ -83,14 +83,21 @@ export class PtzChannel {
   }
 
   public stop(): Promise<void> {
-    return this.enqueue(['move', 'stop', 'home'], this.createStop());
+    return this.enqueue(['move', 'stop', 'goto'], this.createStop());
   }
 
   public home(speed?: number): Promise<void> {
-    return this.enqueue(['move', 'home'], { kind: 'home', prepare: () => this.connect(), send: async (device) => {
+    return this.enqueue(['move', 'goto'], { kind: 'goto', prepare: () => this.connect(), send: async (device) => {
       await new Promise<void>((resolve, reject) => {
         device.ptzHome(speed, (error) => (error ? reject(error) : resolve()));
       });
+      this.forgetMovement();
+    } });
+  }
+
+  public gotoPreset(token: string): Promise<void> {
+    return this.enqueue(['move', 'goto'], { kind: 'goto', prepare: () => this.connect(), send: async (device) => {
+      await device.gotoPtzPreset(token);
       this.forgetMovement();
     } });
   }
@@ -148,7 +155,7 @@ export class PtzChannel {
   }
 
   private createClosedError(): PtzError {
-    return new PtzError('The plugin is stopping', 'closed');
+    return new PtzError('The camera is no longer available', 'closed');
   }
 
   private hasPtz(): boolean {

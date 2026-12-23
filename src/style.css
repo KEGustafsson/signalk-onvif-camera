@@ -1,263 +1,1163 @@
-@import "bootstrap/dist/css/bootstrap.css";
-@import "bootstrap/dist/css/bootstrap-theme.css";
+/*
+ * A dark interface, as pictures are easiest to judge in dark surroundings, with
+ * strong contrast for sunlight and targets large enough for a moving boat.
+ */
+:root {
+  --background: #0a0f12;
+  --surface: #151d22;
+  --raised: #212c33;
+  --line: #33424b;
+  --text: #f1f5f7;
+  --muted: #a3b3bd;
+  --accent: #5cc8ff;
+  --on-accent: #04202e;
+  --live: #4ade80;
+  --warning: #ffb938;
+  --bad: #ff7a6b;
+  --glass: rgb(10 15 18 / 0.62);
+  --gap: 12px;
+  --touch: 48px;
+  --radius: 14px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
+/* Dim and red, to preserve night vision. State is never told by color alone. */
+:root[data-mode="night"] {
+  --background: #000000;
+  --surface: #160503;
+  --raised: #260a06;
+  --line: #4a160d;
+  --text: #ff5b3d;
+  --muted: #b8452f;
+  --accent: #ff5b3d;
+  --on-accent: #1a0300;
+  --live: #ff5b3d;
+  --warning: #ff5b3d;
+  --bad: #ff5b3d;
+  --glass: rgb(16 3 1 / 0.72);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
 
 html,
 body {
-  font-family: "游ゴシック", YuGothic, "ヒラギノ角ゴ Pro", "Hiragino Kaku Gothic Pro", "メイリオ", "Meiryo", sans-serif;
-  width: 100%;
   height: 100%;
-  overflow: hidden;
-}
-
-h1 {
   margin: 0;
 }
 
-#main-wrapper {
-  margin-top: 1em;
+body {
+  overflow: hidden;
+  background: var(--background);
+  color: var(--text);
+  font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-tap-highlight-color: transparent;
 }
 
-#connected-device {
-  position: relative;
-  background-color: #000000;
+h1,
+h2,
+p,
+ul,
+dl,
+dd {
+  margin: 0;
+  padding: 0;
+}
+
+button,
+input,
+select {
+  color: inherit;
+  font: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.icon {
+  display: block;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.icon.right {
+  transform: rotate(90deg);
+}
+
+.icon.down {
+  transform: rotate(180deg);
+}
+
+.icon.left {
+  transform: rotate(-90deg);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
   overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Taps during a transition are meant for what is underneath. */
+::view-transition {
+  pointer-events: none;
+}
+
+.tools {
+  display: flex;
+  gap: 8px;
+}
+
+/*
+ * At night, pictures lose their colors and are multiplied with a dark red. That
+ * keeps white parts of the picture from lighting up the cockpit.
+ */
+#stage,
+.tile {
+  isolation: isolate;
+}
+
+#picture,
+.tile img {
+  z-index: -1;
+}
+
+[data-mode="night"] #picture,
+[data-mode="night"] .tile img {
+  filter: grayscale(1);
+}
+
+[data-mode="night"] #stage::after,
+[data-mode="night"] .tile::after {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: #8c1a0a;
+  mix-blend-mode: multiply;
+  content: "";
+}
+
+/* ── Buttons ───────────────────────────────────────────────────────────────── */
+
+.button,
+.icon-button,
+.chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--touch);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--text);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s, transform 0.1s;
+}
+
+.button {
+  padding: 0 18px;
+  font-weight: 600;
+}
+
+.button.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.button.danger {
+  background: none;
+  color: var(--bad);
+}
+
+.icon-button {
+  flex: none;
+  width: var(--touch);
+  padding: 0;
+}
+
+.button:active,
+.icon-button:active,
+.chip:active,
+.held {
+  transform: scale(0.95);
+}
+
+@media (hover: hover) {
+  .button:hover,
+  .icon-button:hover,
+  .chip:hover {
+    filter: brightness(1.2);
+  }
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chip {
+  flex: none;
+  padding: 0 18px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: var(--glass);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.badge::before {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--live);
+  content: "";
+}
+
+/* A ring instead of a dot, so that the difference shows without color too. */
+[data-freshness="delayed"] .badge::before {
+  border: 2px solid var(--warning);
+  background: none;
+}
+
+[data-freshness="lost"] .badge {
+  background: var(--bad);
+  color: #1a0300;
+}
+
+[data-freshness="lost"] .badge::before {
+  border-radius: 1px;
+  background: currentColor;
+}
+
+/* ── Bars ──────────────────────────────────────────────────────────────────── */
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: calc(var(--gap) + var(--safe-top)) calc(var(--gap) + var(--safe-right)) var(--gap) calc(var(--gap) + var(--safe-left));
+}
+
+.bar h1 {
+  overflow: hidden;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Camera wall ───────────────────────────────────────────────────────────── */
+
+#wall {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+#wall .bar h1 {
+  flex: 1;
+  padding-left: 4px;
+  font-size: 24px;
+}
+
+#banner {
+  margin: 0 var(--gap) var(--gap);
+  padding: 10px 16px;
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+
+.searching #search .icon {
+  animation: spin 1.2s linear infinite;
+}
+
+#tiles {
+  display: grid;
+  flex: 1;
+  grid-auto-rows: max-content;
+  gap: var(--gap);
+  align-content: safe center;
+  justify-content: center;
+  min-height: 0;
+  padding: 0 calc(var(--gap) + var(--safe-right)) calc(var(--gap) + var(--safe-bottom)) calc(var(--gap) + var(--safe-left));
+  overflow: auto;
+}
+
+.tile {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+  text-align: left;
+}
+
+.tile img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity 0.3s;
+}
+
+.tile img:not([src]) {
+  visibility: hidden;
+}
+
+.tile[data-freshness="lost"] img {
+  opacity: 0.35;
+}
+
+.tile-bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 14px 12px;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.75));
+}
+
+.tile-bar .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+
+.tile:not(.has-ptz) .tile-bar .icon {
   display: none;
 }
 
-#connected-device img.snapshot {
-  position: absolute;
+.tile-name {
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-#connected-device div.ptz-spd-ctl-box {
-  position: absolute;
-  bottom: 10px;
-  left: 1em;
-  background-color: rgba(255, 255, 255, 0.5);
-  border-radius: 0.3em;
+.tile-bar .badge {
+  margin-left: auto;
 }
 
-#connected-device div.ptz-spd-ctl-box span.label {
+.tile-message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px 24px 40px;
+  color: var(--muted);
+  font-weight: 600;
+  text-align: center;
+}
+
+.tile[data-status="unauthorized"] .tile-message {
+  color: var(--accent);
+}
+
+.tile[data-status="connecting"][data-freshness="waiting"]::before {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, var(--raised) 50%, transparent 70%) 0 0 / 250% 100%;
+  animation: shimmer 1.6s linear infinite;
+  content: "";
+}
+
+/* ── Nothing to show yet ───────────────────────────────────────────────────── */
+
+#empty {
+  position: absolute;
+  inset: 72px 0 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  background: var(--background);
+  text-align: center;
+}
+
+#empty h2 {
+  font-size: 24px;
+}
+
+#empty p {
+  max-width: 34em;
+  color: var(--muted);
+}
+
+#empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.radar {
+  position: relative;
+  width: 132px;
+  height: 132px;
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  background: radial-gradient(circle, transparent 30%, var(--line) 31%, transparent 32%, transparent 63%, var(--line) 64%, transparent 65%);
+}
+
+.busy .radar::before {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(transparent 65%, var(--accent));
+  opacity: 0.8;
+  animation: spin 2.4s linear infinite;
+  content: "";
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 120% 0;
+  }
+
+  to {
+    background-position: -120% 0;
+  }
+}
+
+/* ── Live view ─────────────────────────────────────────────────────────────── */
+
+#live {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  background: #000000;
+}
+
+#live:focus {
+  outline: none;
+}
+
+#stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #000000;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.can-move #stage {
+  cursor: move;
+}
+
+.magnified #stage {
+  cursor: grab;
+}
+
+#picture {
+  position: relative;
   display: block;
-  margin-top: 0.3em;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
-#connected-device div.device-info-box {
-  position: absolute;
-  top: 1em;
-  right: 1em;
-  background-color: rgba(255, 255, 255, 0.5);
-  padding: 0.3em 0.5em;
-  border-radius: 0.3em;
-  max-width: 350px;
+/* Hides the placeholder that browsers draw when there is no picture yet. */
+#picture:not([src]) {
+  visibility: hidden;
 }
 
-#connected-device div.disconnect-box {
-  position: absolute;
-  bottom: 10px;
-  right: 1em;
-}
-
-#connected-device div.ptz-ctl-box {
-  position: absolute;
-  width: 160px;
-  height: 160px;
-  bottom: 80px;
-  left: 1em;
-}
-
-#connected-device div.ptz-ctl-box div.ptz-pad-box {
-  width: 160px;
-  height: 160px;
-  border-radius: 80px;
-  background-color: #ffffff;
-  color: #000000;
-  position: absolute;
+#live[data-freshness="lost"] #picture {
   opacity: 0.4;
 }
 
-#connected-device div.ptz-ctl-box div.ptz-pad-box:hover {
-  opacity: 0.6;
+#live .icon-button,
+#live .chip {
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
 }
 
-#connected-device div.ptz-ctl-box div.ptz-pad-box button.ptz-goto-home {
-  width: 50px;
-  height: 50px;
-  border-width: 0;
-  border-radius: 25px;
+#live .bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+#live .bar > * {
+  pointer-events: auto;
+}
+
+#live .spacer {
+  pointer-events: none;
+}
+
+.switcher {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 999px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+.switcher h1 {
+  padding: 0 4px;
+}
+
+#live .switcher .icon-button {
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.single .switcher .icon-button {
+  display: none;
+}
+
+.single .switcher h1 {
+  padding: 0 20px;
+  line-height: var(--touch);
+}
+
+#live-badge {
+  position: absolute;
+  top: calc(var(--gap) + var(--touch) + 10px + var(--safe-top));
+  left: calc(var(--gap) + var(--safe-left));
+}
+
+.chrome-hidden #live-badge {
+  top: calc(var(--gap) + var(--safe-top));
+}
+
+.chrome {
+  transition: opacity 0.25s;
+}
+
+/* Visible again at once, so that the key that brings them back can reach them. */
+.chrome-hidden .chrome {
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.25s, visibility 0s 0.25s;
+}
+
+.chrome-hidden #stage {
+  cursor: none;
+}
+
+#problem {
   position: absolute;
   top: 50%;
   left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: max-content;
+  max-width: calc(100% - 48px);
+  padding: 18px 26px;
+  border-radius: var(--radius);
+  background: rgb(0 0 0 / 0.75);
+  text-align: center;
   transform: translate(-50%, -50%);
 }
 
-#connected-device div.ptz-ctl-box div.ptz-pad-box .left {
+#hint {
   position: absolute;
-  left: 10px;
-  top: 74px;
+  top: calc(var(--gap) + var(--touch) + 10px + var(--safe-top));
+  left: 50%;
+  width: max-content;
+  max-width: calc(100% - 180px);
+  padding: 8px 18px;
+  border-radius: 20px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
-#connected-device div.ptz-ctl-box div.ptz-pad-box .right {
+#problem small {
+  max-width: 34em;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+#offline {
   position: absolute;
-  right: 10px;
-  top: 74px;
+  top: calc(var(--gap) + var(--touch) + 10px + var(--safe-top));
+  left: 50%;
+  padding: 8px 18px;
+  border-radius: 20px;
+  background: var(--warning);
+  color: #1a0300;
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translateX(-50%);
 }
 
-#connected-device div.ptz-ctl-box div.ptz-pad-box .up {
+#magnification {
   position: absolute;
-  left: 74px;
-  top: 10px;
+  bottom: var(--gap);
+  left: 50%;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: var(--glass);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  opacity: 0;
+  transform: translateX(-50%);
 }
 
-#connected-device div.ptz-ctl-box div.ptz-pad-box .down {
-  position: absolute;
-  left: 74px;
-  top: 140px;
-}
-
-#connected-device div.disconnect-box button[name="disconnect"] {
-  opacity: 0.5 !important;
-}
-
-#connected-device div.disconnect-box button[name="disconnect"]:hover {
-  opacity: 1 !important;
-}
-
-#connected-device div.ptz-zom-ctl-box {
-  position: absolute;
-  bottom: 120px;
-  right: 1em;
-  opacity: 0.4;
-}
-
-#connected-device div.ptz-zom-ctl-box:hover {
-  opacity: 0.6;
-}
-
-.hide-controls-btn {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 1000;
-  opacity: 0.7;
-}
-
-.hide-controls-btn:hover {
+.magnified #magnification {
   opacity: 1;
 }
 
-.hide-controls-btn:focus,
-.hide-controls-btn:active,
-.hide-controls-btn.active {
-  opacity: 0.7;
-}
-
-.controls-hidden .device-info-box,
-.controls-hidden .ptz-ctl-box,
-.controls-hidden .ptz-spd-ctl-box,
-.controls-hidden .ptz-zom-ctl-box,
-.controls-hidden .disconnect-box {
-  display: none;
-}
-
-.hide-controls-btn-2 {
-  display: none;
+/* Appears where the picture is touched and shows how the camera is steered. */
+#joystick {
   position: absolute;
-  top: 10px;
-  left: 50px;
-  z-index: 1000;
-  opacity: 0.7;
+  top: var(--y);
+  left: var(--x);
+  width: 220px;
+  height: 220px;
+  margin: -110px;
+  border: 3px solid rgb(255 255 255 / 0.65);
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.2);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4);
+  pointer-events: none;
 }
 
-.controls-hidden .hide-controls-btn-2 {
-  display: block;
+#joystick span {
+  position: absolute;
+  inset: 0;
+  width: 64px;
+  height: 64px;
+  margin: auto;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 0.5);
+  transform: translate(var(--dx, 0), var(--dy, 0));
 }
 
-.hide-controls-btn-2:hover {
-  opacity: 1;
+/* ── Controls for moving the camera ────────────────────────────────────────── */
+
+.controls {
+  position: absolute;
+  right: calc(var(--gap) + var(--safe-right));
+  bottom: calc(var(--gap) + var(--safe-bottom));
+  left: calc(var(--gap) + var(--safe-left));
+  display: grid;
+  grid-template-areas: "pad presets zoom";
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 16px;
+  pointer-events: none;
 }
 
-.hide-controls-btn-2:focus,
-.hide-controls-btn-2:active {
-  opacity: 0.7;
+.controls > * {
+  pointer-events: auto;
 }
 
-.stream-controls {
-  margin-top: 0.5em;
+#live:not(.can-move) .controls {
+  display: none;
+}
+
+#pad {
+  position: relative;
+  grid-area: pad;
+  width: 164px;
+  height: 164px;
+  border-radius: 50%;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#pad .icon {
+  position: absolute;
+  inset: 0;
+  width: 30px;
+  height: 30px;
+  margin: auto;
+}
+
+#pad .up {
+  margin-top: 10px;
+}
+
+#pad .down {
+  margin-bottom: 10px;
+}
+
+#pad .left {
+  margin-left: 10px;
+}
+
+#pad .right {
+  margin-right: 10px;
+}
+
+#pad span {
+  position: absolute;
+  inset: 0;
+  width: 52px;
+  height: 52px;
+  margin: auto;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.16);
+  pointer-events: none;
+}
+
+.zoom {
   display: flex;
-  align-items: center;
-  gap: 0.5em;
-  flex-wrap: wrap;
+  flex-direction: column;
+  grid-area: zoom;
+  gap: 10px;
 }
 
-.stream-controls .profile-select {
-  width: auto;
-  max-width: 200px;
-  display: inline-block;
-  font-size: 12px;
-  padding: 3px 8px;
-  height: auto;
+.zoom .icon-button {
+  --touch: 56px;
+  touch-action: none;
 }
 
-.stream-controls .stream-mode-btns {
-  display: inline-flex;
+#presets {
+  display: flex;
+  grid-area: presets;
+  gap: 8px;
+  justify-content: safe center;
+  padding: 0 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000000 16px calc(100% - 16px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000000 16px calc(100% - 16px), transparent);
 }
 
-.stream-controls .stream-mode-btns .btn {
-  font-size: 11px;
-  padding: 3px 8px;
+.chip.subtle {
+  color: var(--muted);
 }
 
-.stream-controls .show-streams-btn {
-  padding: 3px 8px;
-}
+/* Upright phones have room below the picture, so nothing needs to cover it. */
+@media (orientation: portrait) {
+  #live {
+    display: grid;
+    grid-template:
+      "back switcher details" auto
+      "stage stage stage" auto
+      "status status status" auto
+      "controls controls controls" minmax(0, 1fr) / auto minmax(0, 1fr) auto;
+    row-gap: 10px;
+    align-items: center;
+    padding-top: calc(var(--gap) + var(--safe-top));
+    background: var(--background);
+  }
 
-.controls-hidden .stream-controls {
-  display: none;
-}
+  #live .bar {
+    display: contents;
+  }
 
-#streams-modal .stream-urls-list .form-group {
-  margin-bottom: 15px;
-}
-
-#streams-modal .stream-urls-list label {
-  font-weight: bold;
-  margin-bottom: 5px;
-}
-
-#streams-modal .stream-urls-list input.form-control {
-  font-family: monospace;
-  font-size: 12px;
-}
-
-#streams-modal .copy-url-btn .glyphicon {
-  font-size: 12px;
-}
-
-.modal.in {
-  display: block;
-  opacity: 1;
-}
-
-.modal.in .modal-dialog {
-  transform: translate(0, 0);
-}
-
-@media (max-width: 768px) {
-  #connected-device div.ptz-spd-ctl-box {
+  #live .bar > .spacer {
     display: none;
   }
 
-  #connected-device div.ptz-ctl-box {
-    bottom: 10px;
+  #live .icon-button,
+  #live .chip,
+  .switcher,
+  #pad {
+    background: var(--raised);
   }
 
-  .stream-controls {
-    flex-direction: column;
-    align-items: flex-start;
+  #live [data-action="back"] {
+    grid-area: back;
+    margin-left: var(--gap);
   }
 
-  .stream-controls .profile-select {
-    max-width: 100%;
+  .switcher {
+    grid-area: switcher;
+    margin: 0 8px;
+  }
+
+  .switcher h1 {
+    flex: 1;
+    text-align: center;
+  }
+
+  #live [data-action="details"] {
+    grid-area: details;
+    margin-right: var(--gap);
+  }
+
+  .tools {
+    grid-area: status;
+    justify-self: end;
+    margin-right: var(--gap);
+  }
+
+  #stage {
+    position: relative;
+    inset: auto;
+    grid-area: stage;
     width: 100%;
+    aspect-ratio: 16 / 9;
+    max-height: 60vh;
+  }
+
+  /* Without controls, the picture gets all the room. */
+  #live:not(.can-move) {
+    grid-template-rows: auto minmax(0, 1fr) auto 0;
+  }
+
+  #live:not(.can-move) #stage {
+    height: 100%;
+    max-height: none;
+    aspect-ratio: auto;
+  }
+
+  #hint {
+    top: auto;
+    bottom: 10px;
+    max-width: calc(100% - 24px);
+    padding: 5px 16px;
+    font-size: 15px;
+  }
+
+  #offline {
+    top: calc(var(--gap) * 2 + var(--touch) + 10px + var(--safe-top));
+  }
+
+  #live-badge {
+    position: static;
+    grid-area: status;
+    justify-self: start;
+    margin-left: var(--gap);
+    padding: 6px 14px;
+    background: var(--raised);
+    font-size: 15px;
+  }
+
+  .controls {
+    position: static;
+    grid-area: controls;
+    grid-template-areas:
+      "presets presets"
+      "pad zoom";
+    grid-template-columns: 1fr auto;
+    align-self: stretch;
+    align-content: space-evenly;
+    align-items: center;
+    padding: 0 24px calc(24px + var(--safe-bottom));
+  }
+
+  #presets {
+    justify-content: flex-start;
+    margin: 0 -24px;
+    padding: 0 24px;
+  }
+
+  #pad {
+    --size: min(56vw, 34vh);
+    width: var(--size);
+    height: var(--size);
+    justify-self: center;
+  }
+
+  #pad span {
+    width: 34%;
+    height: 34%;
+  }
+
+  .zoom .icon-button {
+    --touch: 64px;
+  }
+
+  .chrome-hidden .chrome {
+    visibility: visible;
+    opacity: 1;
+  }
+}
+
+/* ── Embedded in a dashboard ───────────────────────────────────────────────── */
+
+.embedded #live .bar,
+.embedded .controls,
+.embedded #hint {
+  display: none;
+}
+
+.embedded #live #stage {
+  position: absolute;
+  inset: 0;
+  max-height: none;
+  cursor: default;
+  touch-action: auto;
+  aspect-ratio: auto;
+}
+
+.embedded #offline {
+  top: 40px;
+}
+
+.embedded #live-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  margin: 0;
+  background: var(--glass);
+}
+
+.embedded #empty {
+  inset: 0;
+}
+
+/* ── Notices and dialogs ───────────────────────────────────────────────────── */
+
+#notice {
+  position: fixed;
+  bottom: calc(24px + var(--safe-bottom));
+  left: 50%;
+  z-index: 10;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 14px 22px;
+  border-radius: var(--radius);
+  background: var(--text);
+  color: var(--background);
+  font-weight: 600;
+  transform: translateX(-50%);
+}
+
+dialog {
+  width: min(520px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+
+dialog form,
+dialog .content {
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+}
+
+dialog h2 {
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+
+.intro {
+  margin-top: -10px;
+  color: var(--muted);
+}
+
+dialog label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+dialog input,
+dialog select {
+  width: 100%;
+  min-width: 0;
+  height: var(--touch);
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--text);
+  font-size: 16px;
+}
+
+dialog input[readonly] {
+  color: var(--muted);
+}
+
+dialog input::placeholder {
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.with-button {
+  display: flex;
+  gap: 8px;
+}
+
+.copy.done {
+  background: var(--live);
+  color: var(--on-accent);
+}
+
+.error {
+  padding: 12px 16px;
+  border-left: 4px solid var(--bad);
+  border-radius: 8px;
+  background: var(--raised);
+  overflow-wrap: anywhere;
+}
+
+/* Stays in sight while the rest of a long dialog scrolls. */
+dialog footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0 -24px -24px;
+  padding: 12px 24px 24px;
+  background: var(--surface);
+}
+
+details {
+  border-top: 1px solid var(--line);
+}
+
+details > label {
+  margin-bottom: 14px;
+}
+
+summary {
+  padding: 14px 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+dl {
+  display: grid;
+  gap: 8px;
+}
+
+dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+dt {
+  font-weight: 600;
+}
+
+dd {
+  color: var(--muted);
+  text-align: right;
+}
+
+@media (hover: none) {
+  .keyboard {
+    display: none;
+  }
+}
+
+dialog ul {
+  display: grid;
+  max-height: 45vh;
+  overflow: auto;
+  list-style: none;
+}
+
+dialog li {
+  display: flex;
+  align-items: center;
+}
+
+dialog li .icon-button {
+  background: none;
+  color: var(--muted);
+}
+
+.position {
+  flex: 1;
+  min-height: var(--touch);
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
   }
 }
