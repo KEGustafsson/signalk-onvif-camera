@@ -33,6 +33,18 @@ describe('HTTP API', () => {
     });
   }
 
+  /**
+   * Switches the camera off, and waits until the plugin has noticed. Before that,
+   * an image may still be on its way, which counts as a sign of life.
+   */
+  async function switchCameraOff(): Promise<void> {
+    await camera.stop();
+    let status;
+    do {
+      ({ status } = await harness.get('/snapshot', { address: ADDRESS }));
+    } while (status === 200);
+  }
+
   function countSnapshots(): number {
     return camera.requests.filter((request) => request.kind === 'snapshot' && request.status === 200).length;
   }
@@ -181,7 +193,7 @@ describe('HTTP API', () => {
       viewer.on('data', (chunk: Buffer) => { size += chunk.length; });
       await waitFor(() => size > 0);
 
-      await camera.stop();
+      await switchCameraOff();
       const restoreClock = mockClock((real) => real + 3600000);
       harness.discover([]);
       await search();
@@ -206,8 +218,8 @@ describe('HTTP API', () => {
       const viewer = await openStream();
       viewer.resume();
       const ended = new Promise((resolve) => viewer.on('end', resolve));
+      await switchCameraOff();
       const restoreClock = mockClock((real) => real + 3600000);
-      await camera.stop();
       harness.discover([]);
       await search();
       await search();
