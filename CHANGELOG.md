@@ -28,7 +28,9 @@
 - v1.3.2: changelog included to tarball
 - v1.4.0:
   - Security: the camera WebSocket now requires a Signal K login when server security is enabled. Previously anyone who could reach the server could view and move cameras. All users should upgrade
-  - Read-only and read/write users can view camera images on servers that support per-route access levels (2.31+)
+  - When upgrading, check the cameras in the Camera List whose address has a port. Exactly that port is used now, and the user name and password of the entry only for that port. Leave the port out to let the plugin find it
+  - When upgrading a server with several networks: cameras are searched for on all of them, unless the plugin configuration has the IP address of the server on one network
+  - Read-only and read/write users can open the image and video URLs of cameras on servers that support per-route access levels (2.31+)
   - The camera is stopped within seconds when the client that is moving it disconnects or loses the network
   - The webapp asks the user to log in when that is required
   - Security: camera passwords are no longer sent in clear text with every snapshot request, and only images are accepted as snapshots
@@ -41,14 +43,12 @@
   - Fix "[object Object]" error messages and the home position speed sent to cameras
   - Cameras in the Camera List work even when discovery cannot find them, for example over a VPN or from a container
   - Support cameras with host names, IPv6 addresses or a shared IP address, and use the display names of the Camera List
-  - Search for cameras on all networks of the server, not only the default one
   - A camera is no longer dropped from the list when one discovery reply is lost
   - Several viewers of a camera share its images, so the load on the camera does not grow with their number
   - Fix unlimited memory use by MJPEG viewers on slow connections, and show each image as soon as it has arrived
   - Retry unreachable cameras at a sensible pace, and reconnect to cameras that come back. Video streams go on by themselves then
   - Try a rejected password ever less often, as cameras lock the account after a few attempts
   - Recover when the clock of the server is corrected, which made cameras refuse all commands until they were connected again
-  - If an address in the Camera List has a port, exactly that port is used. Leave it out to let the plugin find it
   - Connecting to a camera no longer interrupts other viewers
   - Snapshot and stream URLs connect to the camera when needed, so that they work after a server restart
   - Publish cameras to Signal K whenever they are connected, and show the number of cameras in the plugin status
@@ -65,7 +65,7 @@
     - Read-only users can view cameras on all Signal K servers, and see no controls that they may not use
     - Much smaller download, without Bootstrap
   - Notice when the password of a camera has been changed
-  - New PUT path `sensors.camera.ptz.preset` to go to a saved position
+  - New PUT path `sensors.camera.ptz.preset` to go to a saved position. PUT requests for moving a camera report status 409 when a later command has replaced them before they were sent
   - The plugin no longer writes to its installation directory
   - Include the app icon in builds from the repository
   - Update the development tools
