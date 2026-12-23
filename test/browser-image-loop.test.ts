@@ -1,4 +1,4 @@
-import { runImageLoop } from '../src/image-loop';
+import { abortable, runImageLoop } from '../src/image-loop';
 
 describe('runImageLoop', () => {
   let controller: AbortController;
@@ -100,5 +100,20 @@ describe('runImageLoop', () => {
     controller.abort();
     await loop;
     expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describe('abortable', () => {
+  test('passes on what arrives in time', async () => {
+    const { signal } = new AbortController();
+    await expect(abortable(Promise.resolve('image'), signal)).resolves.toBe('image');
+    await expect(abortable(Promise.reject(new Error('refused')), signal)).rejects.toThrow('refused');
+  });
+
+  test('stops waiting when the time is up', async () => {
+    const controller = new AbortController();
+    const result = expect(abortable(new Promise(() => undefined), controller.signal)).rejects.toThrow('Aborted');
+    controller.abort();
+    await result;
   });
 });

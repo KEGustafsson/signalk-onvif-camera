@@ -1,6 +1,6 @@
 import { getCameraChanges, isAccessChanged } from '../src/camera-changes';
 import { getColorMode, toggleColorMode } from '../src/color-mode';
-import { FULL_VIEW, MAX_SCALE, pan, toTransform, zoomAt } from '../src/digital-zoom';
+import { FULL_VIEW, getContainedExtent, MAX_SCALE, pan, toTransform, zoomAt } from '../src/digital-zoom';
 import { getFreshness } from '../src/freshness';
 import { getTileLayout } from '../src/layout';
 import { splitPresets } from '../src/presets';
@@ -82,6 +82,17 @@ describe('digital zoom', () => {
     expect(zoomAt(FULL_VIEW, 100, 0, 0).scale).toBe(MAX_SCALE);
     expect(pan(FULL_VIEW, 1, 1)).toEqual(FULL_VIEW);
     expect(pan(zoomAt(FULL_VIEW, 2, 0, 0), 5, -5)).toEqual({ scale: 2, x: 0.5, y: -0.5 });
+  });
+
+  test('never shows more of the bars beside a picture of another shape than it has to', () => {
+    const extent = getContainedExtent({ width: 1920, height: 1080 }, { width: 1000, height: 1000 });
+    expect(extent).toEqual({ width: 1, height: 0.5625 });
+    // Twice as large, the picture is just a little higher than the view.
+    expect(pan(zoomAt(FULL_VIEW, 2, 0, 0, extent), 5, 5, extent)).toEqual({ scale: 2, x: 0.5, y: 0.0625 });
+    // It still fits in, so it stays in the middle.
+    expect(zoomAt(FULL_VIEW, 1.5, 0.4, 0.4, extent)).toMatchObject({ y: 0 });
+    expect(getContainedExtent({ width: 600, height: 800 }, { width: 800, height: 600 })).toEqual({ width: 0.5625, height: 1 });
+    expect(getContainedExtent({ width: 0, height: 0 }, { width: 800, height: 600 })).toEqual({ width: 1, height: 1 });
   });
 
   test('is undone by zooming out again', () => {

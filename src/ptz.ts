@@ -123,7 +123,7 @@ export class PtzDriver {
     this.wanted = null;
     this.isMoving = false;
     clearTimeout(this.timer);
-    void this.sendStop(Date.now() + MOVE_TIMEOUT_S * 1000);
+    void this.sendStop(performance.now() + MOVE_TIMEOUT_S * 1000);
   }
 
   private async sendStop(until: number): Promise<void> {
@@ -131,7 +131,7 @@ export class PtzDriver {
       await this.options.stop();
     } catch (error) {
       this.options.onError(error as Error);
-      if (!this.isMoving && Date.now() + STOP_RETRY_DELAY_MS < until) {
+      if (!this.isMoving && performance.now() + STOP_RETRY_DELAY_MS < until) {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => void this.sendStop(until), STOP_RETRY_DELAY_MS);
       }
@@ -145,13 +145,16 @@ export class PtzDriver {
     this.isSending = true;
     clearTimeout(this.timer);
     let velocity: PtzVelocity | null = null;
+    let sentAt = 0;
     try {
       while (this.wanted && this.wanted !== velocity) {
         velocity = this.wanted;
+        sentAt = performance.now();
         await this.options.move(velocity, MOVE_TIMEOUT_S);
       }
       if (this.wanted) {
-        this.timer = setTimeout(() => void this.sendMoves(), RENEWAL_INTERVAL_MS);
+        // The camera may have started long before its answer has arrived.
+        this.timer = setTimeout(() => void this.sendMoves(), Math.max(0, sentAt + RENEWAL_INTERVAL_MS - performance.now()));
       }
     } catch (error) {
       // An earlier move may still be in effect, or this one after all, so

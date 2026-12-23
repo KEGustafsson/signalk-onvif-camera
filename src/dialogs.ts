@@ -226,6 +226,7 @@ export class PositionsDialog {
   private readonly name = find('input[name="preset"]', HTMLInputElement, this.dialog);
   private readonly submit = find('button[type="submit"]', HTMLButtonElement, this.dialog);
   private address = '';
+  private lastRequest: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: PositionsOptions) {
     find('form', HTMLFormElement, this.dialog).addEventListener('submit', (event) => {
@@ -237,6 +238,10 @@ export class PositionsDialog {
   }
 
   public open(camera: Camera): void {
+    if (this.address !== camera.address) {
+      // Another camera need not wait for the previous one.
+      this.lastRequest = Promise.resolve();
+    }
     this.address = camera.address;
     this.list.replaceChildren();
     this.name.value = '';
@@ -271,24 +276,38 @@ export class PositionsDialog {
     }
   }
 
-  /** @returns whether the camera has done it, and the dialog is still about that camera */
-  private async change(method: string, params: Record<string, unknown>): Promise<boolean> {
+  /**
+   * Sends requests one after another, so that the last list to arrive is current.
+   * @returns whether the camera has done it, and the dialog is still about that camera
+   */
+  private change(method: string, params: Record<string, unknown>): Promise<boolean> {
     const { address } = this;
+    const result = this.lastRequest.then(() => this.send(address, method, params));
+    this.lastRequest = result;
+    return result;
+  }
+
+  private async send(address: string, method: string, params: Record<string, unknown>): Promise<boolean> {
+    const { request, onChange } = this.options;
     const isCurrent = (): boolean => this.address === address && this.dialog.open;
+    let isDone = false;
     try {
-      const presets = await this.options.request(method, { address, ...params }) as Preset[];
-      this.options.onChange(address, presets);
+      const list = await request(method, { address, ...params }) as Preset[] | null;
+      isDone = true;
+      // Without a list, the camera has made the change nevertheless.
+      const presets = list ?? await request('getPresets', { address }) as Preset[];
+      onChange(address, presets);
       if (isCurrent()) {
         this.showError('');
         this.render(address, presets);
       }
-      return isCurrent();
     } catch (error) {
       if (isCurrent()) {
-        this.showError((error as Error).message);
+        const { message } = error as Error;
+        this.showError(isDone ? `Done, but the list of positions could not be updated: ${message}` : message);
       }
-      return false;
     }
+    return isDone && isCurrent();
   }
 
   private render(address: string, presets: Preset[]): void {

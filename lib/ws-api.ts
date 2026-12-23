@@ -107,8 +107,9 @@ export class WsApi {
     ptzHome: { getWritePaths: () => [`${PTZ_BASE_PATH}.home`], run: (context) => this.ptzHome(context) },
     getPresets: { run: (context) => this.getPresets(context) },
     gotoPreset: { getWritePaths: () => [`${PTZ_BASE_PATH}.preset`], run: (context) => this.gotoPreset(context) },
-    savePreset: { getWritePaths: () => [`${PTZ_BASE_PATH}.preset`], run: (context) => this.savePreset(context) },
-    removePreset: { getWritePaths: () => [`${PTZ_BASE_PATH}.preset`], run: (context) => this.removePreset(context) },
+    // These change the camera for everyone, unlike going to a position.
+    savePreset: { getWritePaths: () => [CAMERA_BASE_PATH], run: (context) => this.savePreset(context) },
+    removePreset: { getWritePaths: () => [CAMERA_BASE_PATH], run: (context) => this.removePreset(context) },
     removeCamera: { isAdminOnly: true, run: ({ camera }) => this.options.removeCamera(camera).then(() => true) }
   };
 
@@ -278,16 +279,18 @@ export class WsApi {
     return this.runPtzCommand(camera, { client: conn }, () => camera.ptz.gotoPreset(token));
   }
 
-  private async savePreset({ service, camera, params }: CommandContext): Promise<PtzPreset[]> {
+  // Changing presets returns the new list, or null if the camera has made the change
+  // but the list cannot be read. An error would make clients try the change again.
+  private async savePreset({ service, camera, params }: CommandContext): Promise<PtzPreset[] | null> {
     await service.registry.ensureConnected(camera);
     await camera.device.savePtzPreset(this.getText(params.name, 'Preset name'));
-    return camera.device.getPtzPresets();
+    return camera.device.getPtzPresets().catch(() => null);
   }
 
-  private async removePreset({ service, camera, params }: CommandContext): Promise<PtzPreset[]> {
+  private async removePreset({ service, camera, params }: CommandContext): Promise<PtzPreset[] | null> {
     await service.registry.ensureConnected(camera);
     await camera.device.removePtzPreset(this.getText(params.token, 'Preset'));
-    return camera.device.getPtzPresets();
+    return camera.device.getPtzPresets().catch(() => null);
   }
 
   private getText(value: unknown, label: string): string {

@@ -195,6 +195,13 @@ export async function resolveCameraHosts(configs: CameraConfig[]): Promise<void>
   clearTimeout(timer);
 }
 
+/** Carries over the IP addresses of host names that have been looked up before. */
+export function keepResolvedHosts(configs: CameraConfig[], known: CameraConfig[]): void {
+  configs.forEach((config) => {
+    config.resolvedHosts = known.find(({ host }) => host === config.host)?.resolvedHosts;
+  });
+}
+
 function isConfiguredHost(config: CameraConfig, url: URL): boolean {
   const host = normalizeAddressKey(url.hostname);
   return config.host === host || config.resolvedHosts?.includes(host) === true;

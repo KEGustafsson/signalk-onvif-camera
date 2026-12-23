@@ -111,7 +111,8 @@ is enabled:
 "Allow readonly access" in the server's security settings gives visitors who are
 not logged in the same access as read-only users. PTZ commands are authorized
 like PUT requests, so access control lists for `sensors.camera.ptz.*` apply.
-In the webapp, permission to move cameras includes permission to stop them.
+In the webapp, permission to move cameras includes permission to stop them, and
+saving or deleting positions needs permission for `sensors.camera`.
 
 (\*) Signal K servers older than 2.31 restrict plugin HTTP routes to admin users.
 There, the webapp works for everyone, but the [image URLs](#image-urls) do not.

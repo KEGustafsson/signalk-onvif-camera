@@ -121,10 +121,14 @@ export function isWsWriteAllowed(strategy: SecurityStrategyLike | undefined, req
     && strategy.shouldAllowPut(request, 'vessels.self', null, path) === true;
 }
 
-/** Whether an authenticated WebSocket client may change the configuration. */
+/** Whether a WebSocket client may change the configuration. */
 export function isWsAdmin(strategy: SecurityStrategyLike | undefined, request: IncomingMessage): boolean {
   if (!strategy || strategy.isDummy?.() === true) {
     return true;
+  }
+  // Finds out who the user is now, as the connection may have been open for long.
+  if (!isWsAuthenticated(strategy, request)) {
+    return false;
   }
   return typeof strategy.hasAdminAccess === 'function'
     ? strategy.hasAdminAccess(request) === true

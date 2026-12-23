@@ -257,6 +257,47 @@ describe('webapp state and setup', () => {
       permissions.value = 'admin';
       const admin = await harness.connectClient();
       await expect(admin.request('saveCamera', { address: ADDRESS, name: 'x' })).resolves.toHaveProperty('result');
+      // Rights may change while the connection is open.
+      permissions.value = 'readwrite';
+      await expect(admin.request('saveCamera', { address: ADDRESS, name: 'y' })).resolves.toHaveProperty('error', 'Unauthorized');
+      await expect(admin.request('getState')).resolves.toHaveProperty('result.canConfigure', false);
+    });
+
+    test('loses nothing when several are changed at the same time', async () => {
+      const finish: Array<() => void> = [];
+      const configurations: JsonRecord[] = [];
+      await setUp({ cameras: [{ address: '127.0.0.8' }] }, {}, {
+        savePluginOptions: (configuration: JsonRecord, callback: () => void) => {
+          configurations.push(configuration);
+          finish.push(callback);
+        }
+      });
+      const requests = [
+        client.request('saveCamera', { address: '127.0.0.9' }),
+        (await harness.connectClient()).request('removeCamera', { address: '127.0.0.8' })
+      ];
+      await waitFor(() => finish.length === 1);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(finish).toHaveLength(1);
+      finish[0]();
+      await waitFor(() => finish.length === 2);
+      finish[1]();
+      await Promise.all(requests);
+      expect(configurations[1].cameras).toEqual([{ address: '127.0.0.9' }]);
+    });
+
+    test('does not affect a plugin that was restarted in the meantime', async () => {
+      let finish: (() => void) | undefined;
+      await setUp(null, {}, { savePluginOptions: (_configuration: JsonRecord, callback: () => void) => { finish = callback; } });
+      const response = client.request('saveCamera', { address: ADDRESS, name: 'x' });
+      await waitFor(() => finish !== undefined);
+      // This also closes the connection, so there is nobody to tell.
+      harness.plugin.stop();
+      harness.start({ cameras: [] });
+      finish?.();
+      await Promise.race([response, new Promise((resolve) => setTimeout(resolve, 20))]);
+      client = await harness.connectClient();
+      expect((await getState()).cameras).toEqual([]);
     });
 
     test('explains when the server cannot save settings', async () => {
@@ -275,6 +316,33 @@ describe('webapp state and setup', () => {
       ]);
       await expect(client.request('removePreset', { address: ADDRESS, token: '1' })).resolves.toHaveProperty('result', [{ token: '2', name: 'Mäst head' }]);
       expect(camera.actions).toContain('GotoPreset');
+    });
+
+    test('are known to be changed even if the new list cannot be read', async () => {
+      await setUp();
+      camera.rejectedActions.add('GetPresets');
+      await expect(client.request('savePreset', { address: ADDRESS, name: 'Anchor' })).resolves.toHaveProperty('result', null);
+      await expect(client.request('removePreset', { address: ADDRESS, token: '1' })).resolves.toHaveProperty('result', null);
+      expect(Array.from(camera.presets.values())).toEqual(['Anchor']);
+    });
+
+    test('may be identified by any text', async () => {
+      await setUp();
+      camera.presets.set('Mäst "1"', 'Mast');
+      await expect(client.request('gotoPreset', { address: ADDRESS, token: 'Mäst "1"' })).resolves.toHaveProperty('result', true);
+      await expect(client.request('removePreset', { address: ADDRESS, token: 'Mäst "1"' })).resolves.toHaveProperty('result');
+    });
+
+    test('can be changed only by those who may change the camera', async () => {
+      await setUp(null, {}, {
+        securityStrategy: {
+          authorizeWS: () => undefined,
+          shouldAllowPut: (_request: unknown, _context: string, _source: unknown, path: string) => path.startsWith('sensors.camera.ptz.')
+        }
+      });
+      await expect(client.request('gotoPreset', { address: ADDRESS, token: '1' })).resolves.toHaveProperty('result', true);
+      await expect(client.request('savePreset', { address: ADDRESS, name: 'x' })).resolves.toHaveProperty('error', 'Unauthorized');
+      await expect(client.request('removePreset', { address: ADDRESS, token: '1' })).resolves.toHaveProperty('error', 'Unauthorized');
     });
 
     test('need a name of reasonable length', async () => {

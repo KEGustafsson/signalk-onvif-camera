@@ -117,14 +117,14 @@ export class DeviceRegistry {
   /** Applies a changed Camera List without affecting cameras that stay the same. */
   public reconfigure(configs: CameraConfig[]): void {
     const cameras = Array.from(this.cameras.values());
-    const previous = new Map(cameras.map((camera) => [camera, camera.config]));
+    const previous = new Map(cameras.map((camera) => [camera, { config: camera.config, credentials: this.getConfiguredCredentials(camera) }]));
     this.configs.length = 0;
     cameras.forEach((camera) => {
       camera.config = undefined;
     });
     configs.forEach((config) => {
       const camera = cameras.find((candidate) => {
-        const old = previous.get(candidate);
+        const old = previous.get(candidate)?.config;
         return candidate.config === undefined && (isConfiguredEndpoint(config, candidate.xaddr) || (old && isConfiguredEndpoint(config, old.xaddr)));
       });
       if (camera) {
@@ -136,20 +136,26 @@ export class DeviceRegistry {
     });
     const nicknames = new Set(this.configs.map(({ nickname }) => nickname));
     cameras.forEach((camera) => {
-      const old = previous.get(camera);
       camera.name = this.getName(camera);
       camera.nickname = camera.config?.nickname ?? createNickname(camera.address, camera.address, nicknames);
+      const old = previous.get(camera);
+      // An entry that was the only reason to know the camera is gone with it.
+      if (old?.config && !camera.config && camera.urn === null) {
+        this.forget(camera);
+        return;
+      }
+      // Credentials that a client has entered stay in use as long as the configured
+      // ones, which they replace, are the same.
       const credentials = this.getConfiguredCredentials(camera);
-      if (!isSameCredentials(credentials, camera.credentials)) {
+      if (!old || !isSameCredentials(credentials, old.credentials)) {
         camera.credentials = credentials;
         // Attempts that are going on use the previous ones.
         camera.currentEntry = ++camera.entryCount;
         camera.lastFailure = null;
         camera.rejections = 0;
-      }
-      // An entry that was the only reason to know the camera is gone with it.
-      if (old && !camera.config && camera.urn === null) {
-        this.cameras.delete(camera.address);
+        if (camera.isConnected) {
+          this.renew(camera);
+        }
       }
     });
     this.options.onChange?.();
@@ -241,7 +247,7 @@ export class DeviceRegistry {
       camera.missedProbes += 1;
       if (camera.missedProbes >= MAX_MISSED_PROBES && !this.isRecentlySeen(camera)) {
         this.options.log(`Camera ${camera.address} is no longer on the network`);
-        this.cameras.delete(camera.address);
+        this.forget(camera);
       }
     });
     this.options.onChange?.();
@@ -404,18 +410,7 @@ export class DeviceRegistry {
     const isDue = isUnauthorized(error) || now - camera.failingSince >= FAILING_LIMIT_MS;
     if (camera.isConnected && !camera.pending && isDue && now >= camera.renewAt) {
       camera.renewalInterval = Math.min(camera.renewalInterval * 2, MAX_RENEWAL_INTERVAL_MS);
-      const { device } = camera;
-      this.connect(camera).catch((cause: Error) => {
-        if (camera.device !== device || !this.isKnown(camera)) {
-          // A client has connected the camera in the meantime, or it was found
-          // elsewhere.
-          return;
-        }
-        this.options.log(`Failed to connect to ${camera.address} again: ${cause.message}`);
-        camera.isConnected = false;
-        this.options.onConnectionLost?.(camera);
-        this.options.onChange?.();
-      });
+      this.renew(camera);
     }
   }
 
@@ -431,6 +426,28 @@ export class DeviceRegistry {
         this.ensureConnected(camera).catch(() => undefined);
       }
     });
+  }
+
+  /** Connects a connected camera again. If that fails, it is not connected any more. */
+  private renew(camera: CameraState): void {
+    const { device } = camera;
+    this.connect(camera).catch((cause: Error) => {
+      if (camera.device !== device || !this.isKnown(camera)) {
+        // A client has connected the camera in the meantime, or it was found
+        // elsewhere.
+        return;
+      }
+      this.options.log(`Failed to connect to ${camera.address} again: ${cause.message}`);
+      camera.isConnected = false;
+      this.options.onConnectionLost?.(camera);
+      this.options.onChange?.();
+    });
+  }
+
+  /** Removes a camera, of which only movements that are going on can still be stopped. */
+  private forget(camera: CameraState): void {
+    this.cameras.delete(camera.address);
+    camera.ptz.close();
   }
 
   /** Whether a camera is still in use, rather than forgotten or listed anew. */
@@ -533,7 +550,7 @@ export class DeviceRegistry {
       if (!this.isRecentlySeen(camera) && (isUnreachable || camera.missedProbes + 1 >= MAX_MISSED_PROBES)) {
         // The camera has moved to a new address, or to another port that is part of
         // its address: list it under that one instead.
-        this.cameras.delete(camera.address);
+        this.forget(camera);
         return undefined;
       }
       // Otherwise this may be a camera that is reachable at two addresses, e.g. on Ethernet

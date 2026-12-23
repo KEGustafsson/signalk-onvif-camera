@@ -6,8 +6,8 @@
 
 import { LOGIN_URL } from './auth';
 import { create, createIcon, find } from './dom';
-import { FULL_VIEW, pan, toTransform, zoomAt } from './digital-zoom';
-import type { View } from './digital-zoom';
+import { FULL_VIEW, getContainedExtent, pan, toTransform, zoomAt } from './digital-zoom';
+import type { Extent, View } from './digital-zoom';
 import { getFreshness } from './freshness';
 import { attachGestures } from './gestures';
 import { ImageFeed } from './image-feed';
@@ -60,6 +60,8 @@ export class LiveView {
   private chromeTimer: ReturnType<typeof setTimeout> | undefined;
   private wheelTimer: ReturnType<typeof setTimeout> | undefined;
   private wakeLock: { release(): Promise<void> } | null = null;
+  private readonly drivers = new Map<string, PtzDriver>();
+  private presetUpdates = 0;
 
   constructor(private readonly options: LiveOptions) {
     this.feed = new ImageFeed({
@@ -124,7 +126,7 @@ export class LiveView {
     if (isOther) {
       this.close();
       this.camera = camera;
-      this.driver = this.createDriver(camera);
+      this.driver = this.getDriver(camera);
       this.root.hidden = false;
       this.setView(FULL_VIEW);
     }
@@ -179,6 +181,7 @@ export class LiveView {
     if (camera?.address !== address) {
       return;
     }
+    this.presetUpdates += 1;
     const { featured } = splitPresets(presets);
     const label = presets.length > 0 ? 'Saved positions' : 'Save position';
     const manage = create('button', {
@@ -212,18 +215,27 @@ export class LiveView {
     return Boolean(this.camera?.hasPtz && this.state?.canControl && !this.options.isEmbedded);
   }
 
-  private createDriver({ address }: Camera): PtzDriver {
+  // Each camera keeps its driver, which may still be trying to stop it when the
+  // camera is opened again.
+  private getDriver({ address }: Camera): PtzDriver {
     const { request, onNotice } = this.options;
-    return new PtzDriver({
+    const driver = this.drivers.get(address) ?? new PtzDriver({
       move: (speed, timeout) => request('ptzMove', { address, speed, timeout }),
       stop: () => request('ptzStop', { address }),
       onError: (error) => onNotice(`The camera did not move: ${error.message}`)
     });
+    this.drivers.set(address, driver);
+    return driver;
   }
 
   private async loadPresets(address: string): Promise<void> {
+    const { presetUpdates } = this;
     try {
-      this.showPresets(address, await this.options.request('getPresets', { address }) as Preset[]);
+      const presets = await this.options.request('getPresets', { address }) as Preset[];
+      // They may have been changed in the meantime.
+      if (presetUpdates === this.presetUpdates) {
+        this.showPresets(address, presets);
+      }
     } catch (_error) {
       // Not every PTZ camera can save positions.
     }
@@ -329,7 +341,7 @@ export class LiveView {
           this.joystick.style.setProperty('--dy', `${y * reach}px`);
           this.driver?.setVelocity(getJoystickVelocity(x, y));
         } else {
-          this.setView(pan(this.view, stepX / this.stage.clientWidth, stepY / this.stage.clientHeight));
+          this.setView(pan(this.view, stepX / this.stage.clientWidth, stepY / this.stage.clientHeight, this.getExtent()));
         }
       },
       onDragEnd: () => {
@@ -345,7 +357,7 @@ export class LiveView {
         if (this.canMove) {
           this.driver?.setVelocity(getPinchVelocity(scale));
         } else {
-          this.setView(zoomAt(this.view, step, ...this.toFraction(x, y)));
+          this.setView(zoomAt(this.view, step, ...this.toFraction(x, y), this.getExtent()));
         }
       },
       onPinchEnd: () => this.driver?.stop()
@@ -354,7 +366,7 @@ export class LiveView {
     this.stage.addEventListener('wheel', (event) => {
       event.preventDefault();
       if (!this.canMove) {
-        this.setView(zoomAt(this.view, Math.exp(-event.deltaY * WHEEL_ZOOM_SPEED), ...this.toFraction(event.clientX, event.clientY)));
+        this.setView(zoomAt(this.view, Math.exp(-event.deltaY * WHEEL_ZOOM_SPEED), ...this.toFraction(event.clientX, event.clientY), this.getExtent()));
         return;
       }
       const { driver } = this;
@@ -368,6 +380,12 @@ export class LiveView {
   private toFraction(x: number, y: number): [number, number] {
     const { left, top, width, height } = this.stage.getBoundingClientRect();
     return [(x - left) / width - 0.5, (y - top) / height - 0.5];
+  }
+
+  /** The part of the stage that the picture takes up. */
+  private getExtent(): Extent {
+    const { image, stage } = this;
+    return getContainedExtent({ width: image.naturalWidth, height: image.naturalHeight }, { width: stage.clientWidth, height: stage.clientHeight });
   }
 
   private setView(view: View): void {
@@ -421,14 +439,13 @@ export class LiveView {
 
   // Watching a camera means not touching the screen for a long time.
   private async keepScreenOn(): Promise<void> {
-    const isNeeded = this.camera !== null && !document.hidden;
+    const isNeeded = (): boolean => this.camera !== null && !document.hidden;
     try {
-      if (!isNeeded) {
-        await this.wakeLock?.release();
-        this.wakeLock = null;
-      } else if ('wakeLock' in navigator) {
-        this.wakeLock = await navigator.wakeLock.request('screen');
-      }
+      const lock = isNeeded() && 'wakeLock' in navigator ? await navigator.wakeLock.request('screen') : null;
+      const former = this.wakeLock;
+      // The camera may have been closed while the browser was thinking about it.
+      this.wakeLock = isNeeded() ? lock : null;
+      await Promise.all([former, this.wakeLock ? null : lock].map((unused) => unused?.release()));
     } catch (_error) {
       // Only available over HTTPS, and not with a low battery.
     }

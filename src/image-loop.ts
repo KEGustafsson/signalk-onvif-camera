@@ -30,6 +30,15 @@ function sleep(milliseconds: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Stops waiting for something that cannot be cancelled itself. */
+export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = (): void => reject(new Error('Aborted'));
+    signal.addEventListener('abort', abort);
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 /** Runs until the signal is aborted. */
 export async function runImageLoop({ interval, refresh, onError, whenNeeded }: ImageLoopOptions, signal: AbortSignal): Promise<void> {
   const timeout = Math.max(MIN_IMAGE_TIMEOUT_MS, 3 * interval);

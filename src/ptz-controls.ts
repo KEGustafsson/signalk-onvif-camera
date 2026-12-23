@@ -37,6 +37,7 @@ export function setUpPtzControls({ driver, pad, zoomIn, zoomOut, isEnabled }: Pt
   /** Drives the camera while a pointer is held down on an element. */
   const bindPointer = (element: HTMLElement, getVelocity: (event: PointerEvent) => PtzVelocity): void => {
     let current: PtzVelocity | null = null;
+    let pointerId: number | null = null;
     element.addEventListener('pointerdown', (event) => {
       if (event.button !== 0 || current || !isEnabled()) {
         return;
@@ -45,12 +46,14 @@ export function setUpPtzControls({ driver, pad, zoomIn, zoomOut, isEnabled }: Pt
       // Keeps events coming when the pointer leaves the element, so that letting
       // go always stops the camera.
       element.setPointerCapture(event.pointerId);
+      ({ pointerId } = event);
       element.classList.add('held');
       current = getVelocity(event);
       driver.setVelocity(current);
     });
     element.addEventListener('pointermove', (event) => {
-      if (!current) {
+      // Other fingers may touch the element, too.
+      if (!current || event.pointerId !== pointerId) {
         return;
       }
       const next = getVelocity(event);
@@ -62,12 +65,17 @@ export function setUpPtzControls({ driver, pad, zoomIn, zoomOut, isEnabled }: Pt
     const release = (): void => {
       if (current) {
         current = null;
+        pointerId = null;
         element.classList.remove('held');
         driver.stop();
       }
     };
     // Fires after pointerup and pointercancel, and if the element disappears.
-    element.addEventListener('lostpointercapture', release);
+    element.addEventListener('lostpointercapture', (event) => {
+      if (event.pointerId === pointerId) {
+        release();
+      }
+    });
     releases.push(release);
     element.addEventListener('contextmenu', (event) => event.preventDefault());
   };

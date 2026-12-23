@@ -181,6 +181,15 @@ describe('DeviceRegistry', () => {
       expect(registry.list().map(({ nickname }) => nickname)).toEqual(['cam_a_local', 'cam_a_local_2', 'cam_a_local_3', 'camera_ptz']);
     });
 
+    test('accept no more commands once they have been removed', async () => {
+      const registry = create([{ address: '10.0.0.1' }]);
+      const camera = get(registry, '10.0.0.1');
+      const waiting = expect(camera.ptz.move({ speed: { x: 1 } })).rejects.toMatchObject({ reason: 'closed' });
+      registry.reconfigure([]);
+      await waiting;
+      expect(registry.list()).toEqual([]);
+    });
+
     test('keep distinct nicknames when the Camera List changes', () => {
       const registry = create();
       registry.update([found('http://10.0.0.1/onvif'), found('http://10.0.0.2/onvif')]);
@@ -409,6 +418,35 @@ describe('DeviceRegistry', () => {
       await late;
       expect(onConnected).not.toHaveBeenCalled();
       expect(onConnectionLost).not.toHaveBeenCalled();
+    });
+
+    test('keep credentials that a client has entered when other cameras are changed', async () => {
+      const registry = create([{ address: '10.0.0.1' }]);
+      const camera = get(registry, '10.0.0.1');
+      const connecting = registry.connect(camera, { user: 'guest', pass: 'g' });
+      StubDevice.last.finishInit(null);
+      await connecting;
+      const { device } = camera;
+      registry.reconfigure(parseCameraList([{ address: '10.0.0.1', name: 'Bow' }, { address: '10.0.0.2' }], defaultCredentials, () => undefined));
+      expect(camera.device).toBe(device);
+      void registry.connect(camera);
+      expect(StubDevice.last.auth).toEqual(['guest', 'g']);
+    });
+
+    test('are not used any more once their credentials have been removed', async () => {
+      const onConnectionLost = jest.fn();
+      const registry = create([{ address: '10.0.0.1', userName: 'bow', password: 'x' }], { onConnectionLost });
+      registry.update([found('http://10.0.0.1/onvif', 'a')]);
+      const camera = get(registry, '10.0.0.1');
+      const connecting = registry.connect(camera);
+      StubDevice.last.finishInit(null);
+      await connecting;
+      registry.reconfigure([]);
+      expect(StubDevice.last.auth).toEqual(['default', 'pw']);
+      StubDevice.last.finishInit(new UnauthorizedError('401'));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(registry.getStatus(camera).status).toBe('unauthorized');
+      expect(onConnectionLost).toHaveBeenCalledTimes(1);
     });
 
     test('do not bring back credentials that have been changed in the Camera List', async () => {

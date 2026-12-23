@@ -998,7 +998,7 @@ OnvifServicePtz.prototype.gotoPreset = function (params, callback) {
       return;
     }
 
-    if((err_msg = mOnvifSoap.isInvalidValue(params['PresetToken'], 'string'))) {
+    if((err_msg = mOnvifSoap.isInvalidCredential(params['PresetToken']))) {
       reject(new Error('The "PresetToken" property was invalid: ' + err_msg));
       return;
     }
@@ -1074,7 +1074,7 @@ OnvifServicePtz.prototype.removePreset = function (params, callback) {
       return;
     }
 
-    if((err_msg = mOnvifSoap.isInvalidValue(params['PresetToken'], 'string'))) {
+    if((err_msg = mOnvifSoap.isInvalidCredential(params['PresetToken']))) {
       reject(new Error('The "PresetToken" property was invalid: ' + err_msg));
       return;
     }

@@ -226,7 +226,7 @@ export class FakeCamera {
           `<Preset token="${token}"><Name>${name}</Name></Preset>`
         )).join('') + '</GetPresetsResponse>';
       case 'SetPreset': {
-        const token = String(this.presets.size + 1);
+        const token = String(Math.max(0, ...Array.from(this.presets.keys(), Number)) + 1);
         this.presets.set(token, body.match(/<tptz:PresetName>(.*?)</)?.[1] ?? '');
         return `<SetPresetResponse><PresetToken>${token}</PresetToken></SetPresetResponse>`;
       }

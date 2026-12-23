@@ -41,7 +41,7 @@ const onvif = require('./lib/node-onvif') as {
   stopProbe(): void;
   OnvifDevice: import('./lib/device-registry').DeviceFactory;
 };
-const { parseCameraList, resolveCameraHosts } = require('./lib/camera-config') as typeof import('./lib/camera-config');
+const { keepResolvedHosts, parseCameraList, resolveCameraHosts } = require('./lib/camera-config') as typeof import('./lib/camera-config');
 const { removeCameraEntry, saveCameraEntry } = require('./lib/camera-setup') as typeof import('./lib/camera-setup');
 const { DeviceRegistry } = require('./lib/device-registry') as typeof import('./lib/device-registry');
 const { FrameBroker } = require('./lib/frame-broker') as typeof import('./lib/frame-broker');
@@ -434,7 +434,16 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     return session?.isPublishing ? session.registry.findForSetup(address)?.camera.nickname : undefined;
   }
 
-  async function changeCameraList(change: (list: unknown) => UnknownRecord[]): Promise<void> {
+  let lastChange: Promise<void> = Promise.resolve();
+
+  /** Changes the Camera List. One change after another, so that none undoes another. */
+  function changeCameraList(change: (list: unknown) => UnknownRecord[]): Promise<void> {
+    const result = lastChange.then(() => saveCameraList(change));
+    lastChange = result.catch(() => undefined);
+    return result;
+  }
+
+  async function saveCameraList(change: (list: unknown) => UnknownRecord[]): Promise<void> {
     const current = session;
     if (!current) {
       throw new Error('The plugin is not running');
@@ -449,10 +458,12 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
       app.savePluginOptions(options, (error) => (error ? reject(error) : resolve()));
     });
     if (session !== current) {
-      return;
+      throw new Error('The plugin was restarted in the meantime. Please check whether the change was saved');
     }
     current.options = options;
+    const { cameraConfigs } = current;
     current.cameraConfigs = parseCameraList(cameras, getDefaultCredentials(options), (message) => app.debug(message));
+    keepResolvedHosts(current.cameraConfigs, cameraConfigs);
     current.registry.reconfigure(current.cameraConfigs);
   }
 

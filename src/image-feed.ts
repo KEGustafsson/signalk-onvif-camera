@@ -2,7 +2,7 @@
  * Keeps an <img> element showing the current picture of a camera.
  */
 
-import { runImageLoop } from './image-loop';
+import { abortable, runImageLoop } from './image-loop';
 import { parseCaptureTime, readMjpeg } from './mjpeg';
 import { serverClock } from './server-clock';
 
@@ -150,7 +150,7 @@ export class ImageFeed {
         }
       }
     }
-    return this.options.fetchSnapshot();
+    return abortable(this.options.fetchSnapshot(), signal);
   }
 
   private async request(url: string, signal: AbortSignal): Promise<Response> {

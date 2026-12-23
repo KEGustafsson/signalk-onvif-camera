@@ -161,6 +161,16 @@ describe('PtzDriver', () => {
     expect(commands).toEqual([left, left, 'stop']);
   });
 
+  test('counts the time from when it sent the move, not from the answer', async () => {
+    driver.setVelocity(left);
+    await jest.advanceTimersByTimeAsync(5000);
+    await settle();
+    await jest.advanceTimersByTimeAsync(999);
+    expect(commands).toEqual([left]);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(commands).toEqual([left, left]);
+  });
+
   test('repeats a stop that has failed until it succeeds', async () => {
     driver.setVelocity(left);
     await settle();

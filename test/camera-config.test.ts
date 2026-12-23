@@ -1,6 +1,6 @@
 import { lookup } from 'dns/promises';
 
-import { findCameraConfig, getNamedPort, normalizeAddressKey, parseCameraAddress, parseCameraList, resolveCameraHosts } from '../lib/camera-config';
+import { findCameraConfig, getNamedPort, keepResolvedHosts, normalizeAddressKey, parseCameraAddress, parseCameraList, resolveCameraHosts } from '../lib/camera-config';
 import type { CameraConfig } from '../lib/camera-config';
 
 jest.mock('dns/promises', () => ({ lookup: jest.fn() }));
@@ -135,6 +135,15 @@ describe('findCameraConfig', () => {
       jest.useRealTimers();
       jest.mocked(lookup).mockReset();
     }
+  });
+
+  test('remembers host names across changes of the Camera List', () => {
+    const known = parse({ address: 'recorder.local' }, { address: 'other.local' });
+    known[0].resolvedHosts = ['10.0.0.9'];
+    const configs = parse({ address: 'new.local' }, { address: 'recorder.local', name: 'Recorder' });
+    keepResolvedHosts(configs, known);
+    expect(findCameraConfig(configs, 'http://10.0.0.9:81/onvif/device_service')?.name).toBe('Recorder');
+    expect(configs[0].resolvedHosts).toBeUndefined();
   });
 
   test('matches a host name by any address it resolves to', async () => {

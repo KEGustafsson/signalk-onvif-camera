@@ -155,7 +155,7 @@ export class PtzChannel {
   }
 
   private createClosedError(): PtzError {
-    return new PtzError('The plugin is stopping', 'closed');
+    return new PtzError('The camera is no longer available', 'closed');
   }
 
   private hasPtz(): boolean {
