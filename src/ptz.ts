@@ -104,6 +104,8 @@ export class PtzDriver {
   private isSending = false;
   private isMoving = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Until when a movement could go on that has not been stopped yet, although it should have been. */
+  private stopDueUntil: number | null = null;
 
   constructor(private readonly options: PtzDriverOptions) {}
 
@@ -123,18 +125,27 @@ export class PtzDriver {
     this.wanted = null;
     this.isMoving = false;
     clearTimeout(this.timer);
-    void this.sendStop(performance.now() + MOVE_TIMEOUT_S * 1000);
+    this.stopDueUntil = performance.now() + MOVE_TIMEOUT_S * 1000;
+    void this.sendStop(this.stopDueUntil);
   }
 
   private async sendStop(until: number): Promise<void> {
     try {
       await this.options.stop();
+      this.settleStop(until);
     } catch (error) {
       this.options.onError(error as Error);
       if (!this.isMoving && performance.now() + STOP_RETRY_DELAY_MS < until) {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => void this.sendStop(until), STOP_RETRY_DELAY_MS);
       }
+    }
+  }
+
+  /** Records that a due stop is no longer needed, unless another one has become due since. */
+  private settleStop(until: number | null): void {
+    if (this.stopDueUntil === until) {
+      this.stopDueUntil = null;
     }
   }
 
@@ -150,7 +161,9 @@ export class PtzDriver {
       while (this.wanted && this.wanted !== velocity) {
         velocity = this.wanted;
         sentAt = performance.now();
+        const { stopDueUntil } = this;
         await this.options.move(velocity, MOVE_TIMEOUT_S);
+        this.settleStop(stopDueUntil);
       }
       if (this.wanted) {
         // The camera may have started long before its answer has arrived.
@@ -161,6 +174,11 @@ export class PtzDriver {
       // releasing the control must send a stop nevertheless.
       this.wanted = null;
       this.options.onError(error as Error);
+      if (this.stopDueUntil !== null) {
+        // It has not replaced the previous movement, which was not stopped either.
+        this.isMoving = false;
+        void this.sendStop(this.stopDueUntil);
+      }
     } finally {
       this.isSending = false;
     }

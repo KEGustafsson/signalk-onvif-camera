@@ -438,15 +438,15 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
 
   /** Changes the Camera List. One change after another, so that none undoes another. */
   function changeCameraList(change: (list: unknown) => UnknownRecord[]): Promise<void> {
-    const result = lastChange.then(() => saveCameraList(change));
+    const current = session;
+    const result = lastChange.then(() => saveCameraList(current, change));
     lastChange = result.catch(() => undefined);
     return result;
   }
 
-  async function saveCameraList(change: (list: unknown) => UnknownRecord[]): Promise<void> {
-    const current = session;
-    if (!current) {
-      throw new Error('The plugin is not running');
+  async function saveCameraList(current: PluginSession | null, change: (list: unknown) => UnknownRecord[]): Promise<void> {
+    if (!current || session !== current) {
+      throw new Error('The plugin is not running, or was restarted');
     }
     const cameras = change(current.options.cameras);
     const options = { ...current.options, cameras };

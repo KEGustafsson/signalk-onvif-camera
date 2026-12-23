@@ -41,13 +41,14 @@ function md5(value: string): string {
   return createHash('md5').update(value).digest('hex');
 }
 
-function unescapeXml(value: string): string {
-  return value
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
+const XML_ENTITIES = [['&', '&amp;'], ['<', '&lt;'], ['>', '&gt;'], ['"', '&quot;'], ["'", '&apos;']];
+
+function escapeXml(text: string): string {
+  return XML_ENTITIES.reduce((result, [character, entity]) => result.replaceAll(character, entity), text);
+}
+
+function unescapeXml(text: string): string {
+  return XML_ENTITIES.reduceRight((result, [character, entity]) => result.replaceAll(entity, character), text);
 }
 
 export class FakeCamera {
@@ -223,15 +224,15 @@ export class FakeCamera {
         return `<GetSnapshotUriResponse><MediaUri><Uri>${base}/snapshot.jpg</Uri></MediaUri></GetSnapshotUriResponse>`;
       case 'GetPresets':
         return '<GetPresetsResponse>' + Array.from(this.presets, ([token, name]) => (
-          `<Preset token="${token}"><Name>${name}</Name></Preset>`
+          `<Preset token="${escapeXml(token)}"><Name>${escapeXml(name)}</Name></Preset>`
         )).join('') + '</GetPresetsResponse>';
       case 'SetPreset': {
         const token = String(Math.max(0, ...Array.from(this.presets.keys(), Number)) + 1);
-        this.presets.set(token, body.match(/<tptz:PresetName>(.*?)</)?.[1] ?? '');
+        this.presets.set(token, unescapeXml(body.match(/<tptz:PresetName>(.*?)</)?.[1] ?? ''));
         return `<SetPresetResponse><PresetToken>${token}</PresetToken></SetPresetResponse>`;
       }
       case 'RemovePreset':
-        this.presets.delete(body.match(/<tptz:PresetToken>(.*?)</)?.[1] ?? '');
+        this.presets.delete(unescapeXml(body.match(/<tptz:PresetToken>(.*?)</)?.[1] ?? ''));
         return '<RemovePresetResponse/>';
       default:
         return `<${action}Response/>`;

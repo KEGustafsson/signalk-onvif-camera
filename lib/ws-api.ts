@@ -275,7 +275,7 @@ export class WsApi {
   }
 
   private gotoPreset({ camera, params, conn }: CommandContext): Promise<boolean> {
-    const token = this.getText(params.token, 'Preset');
+    const token = this.getToken(params);
     return this.runPtzCommand(camera, { client: conn }, () => camera.ptz.gotoPreset(token));
   }
 
@@ -283,20 +283,28 @@ export class WsApi {
   // but the list cannot be read. An error would make clients try the change again.
   private async savePreset({ service, camera, params }: CommandContext): Promise<PtzPreset[] | null> {
     await service.registry.ensureConnected(camera);
-    await camera.device.savePtzPreset(this.getText(params.name, 'Preset name'));
+    await camera.device.savePtzPreset(this.getPresetName(params));
     return camera.device.getPtzPresets().catch(() => null);
   }
 
   private async removePreset({ service, camera, params }: CommandContext): Promise<PtzPreset[] | null> {
     await service.registry.ensureConnected(camera);
-    await camera.device.removePtzPreset(this.getText(params.token, 'Preset'));
+    await camera.device.removePtzPreset(this.getToken(params));
     return camera.device.getPtzPresets().catch(() => null);
   }
 
-  private getText(value: unknown, label: string): string {
-    const text = typeof value === 'string' ? value.trim() : '';
+  /** The token of a preset, exactly as the camera has reported it. */
+  private getToken({ token }: UnknownRecord): string {
+    if (typeof token !== 'string' || !token) {
+      throw new Error('The token of a preset is required');
+    }
+    return token;
+  }
+
+  private getPresetName({ name }: UnknownRecord): string {
+    const text = typeof name === 'string' ? name.trim() : '';
     if (!text || text.length > MAX_PRESET_NAME_LENGTH) {
-      throw new Error(`${label} must have 1 to ${MAX_PRESET_NAME_LENGTH} characters`);
+      throw new Error(`The name must have 1 to ${MAX_PRESET_NAME_LENGTH} characters`);
     }
     return text;
   }

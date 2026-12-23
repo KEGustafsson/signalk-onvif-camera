@@ -288,14 +288,18 @@ describe('webapp state and setup', () => {
 
     test('does not affect a plugin that was restarted in the meantime', async () => {
       let finish: (() => void) | undefined;
-      await setUp(null, {}, { savePluginOptions: (_configuration: JsonRecord, callback: () => void) => { finish = callback; } });
+      const savePluginOptions = jest.fn((_configuration: JsonRecord, callback: () => void) => { finish = callback; });
+      await setUp(null, {}, { savePluginOptions });
       const response = client.request('saveCamera', { address: ADDRESS, name: 'x' });
       await waitFor(() => finish !== undefined);
+      const waiting = client.request('saveCamera', { address: ADDRESS, name: 'y' });
+      await client.request('getTime');
       // This also closes the connection, so there is nobody to tell.
       harness.plugin.stop();
       harness.start({ cameras: [] });
       finish?.();
-      await Promise.race([response, new Promise((resolve) => setTimeout(resolve, 20))]);
+      await Promise.race([response, waiting, new Promise((resolve) => setTimeout(resolve, 20))]);
+      expect(savePluginOptions).toHaveBeenCalledTimes(1);
       client = await harness.connectClient();
       expect((await getState()).cameras).toEqual([]);
     });
@@ -328,9 +332,13 @@ describe('webapp state and setup', () => {
 
     test('may be identified by any text', async () => {
       await setUp();
-      camera.presets.set('Mäst "1"', 'Mast');
-      await expect(client.request('gotoPreset', { address: ADDRESS, token: 'Mäst "1"' })).resolves.toHaveProperty('result', true);
-      await expect(client.request('removePreset', { address: ADDRESS, token: 'Mäst "1"' })).resolves.toHaveProperty('result');
+      const token = ' Mäst "1" <&> ';
+      camera.presets.set(token, 'Bow & stern');
+      await expect(client.request('getPresets', { address: ADDRESS })).resolves.toHaveProperty('result.1', { token, name: 'Bow & stern' });
+      await expect(client.request('gotoPreset', { address: ADDRESS, token })).resolves.toHaveProperty('result', true);
+      await expect(client.request('removePreset', { address: ADDRESS, token })).resolves.toHaveProperty('result', [{ token: '1', name: 'Dock' }]);
+      expect(camera.presets.has(token)).toBe(false);
+      await expect(client.request('gotoPreset', { address: ADDRESS })).resolves.toHaveProperty('error', 'The token of a preset is required');
     });
 
     test('can be changed only by those who may change the camera', async () => {

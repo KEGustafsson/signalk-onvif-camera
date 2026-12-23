@@ -226,7 +226,8 @@ export class PositionsDialog {
   private readonly name = find('input[name="preset"]', HTMLInputElement, this.dialog);
   private readonly submit = find('button[type="submit"]', HTMLButtonElement, this.dialog);
   private address = '';
-  private lastRequest: Promise<unknown> = Promise.resolve();
+  /** The last request about each camera. */
+  private readonly lastRequests = new Map<string, Promise<unknown>>();
 
   constructor(private readonly options: PositionsOptions) {
     find('form', HTMLFormElement, this.dialog).addEventListener('submit', (event) => {
@@ -238,10 +239,6 @@ export class PositionsDialog {
   }
 
   public open(camera: Camera): void {
-    if (this.address !== camera.address) {
-      // Another camera need not wait for the previous one.
-      this.lastRequest = Promise.resolve();
-    }
     this.address = camera.address;
     this.list.replaceChildren();
     this.name.value = '';
@@ -277,13 +274,14 @@ export class PositionsDialog {
   }
 
   /**
-   * Sends requests one after another, so that the last list to arrive is current.
+   * Sends the requests for a camera one after another, so that the last list to
+   * arrive is current.
    * @returns whether the camera has done it, and the dialog is still about that camera
    */
   private change(method: string, params: Record<string, unknown>): Promise<boolean> {
     const { address } = this;
-    const result = this.lastRequest.then(() => this.send(address, method, params));
-    this.lastRequest = result;
+    const result = (this.lastRequests.get(address) ?? Promise.resolve()).then(() => this.send(address, method, params));
+    this.lastRequests.set(address, result);
     return result;
   }
 

@@ -205,6 +205,22 @@ describe('PtzDriver', () => {
     expect(commands).toEqual([left, 'stop', right]);
   });
 
+  test('goes on stopping the camera when a new move fails that should have replaced the old one', async () => {
+    driver.setVelocity(left);
+    await settle();
+    stopError = new Error('Not connected');
+    driver.stop();
+    await jest.advanceTimersByTimeAsync(500);
+    driver.setVelocity(right);
+    stopError = null;
+    await settle(new Error('Not connected'));
+    expect(commands).toEqual([left, 'stop', right, 'stop']);
+    // Letting go changes nothing any more.
+    driver.stop();
+    await jest.advanceTimersByTimeAsync(60000);
+    expect(commands).toHaveLength(4);
+  });
+
   test('reports a failed move and still stops, as an earlier one may be in effect', async () => {
     driver.setVelocity(left);
     await settle();
