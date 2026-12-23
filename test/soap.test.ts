@@ -1,6 +1,6 @@
 import { isNoResponse, isOutcomeUnknown } from '../lib/modules/http-client';
 import type { OnvifSoapLike } from '../lib/types';
-import { startHttpServer } from './helpers/http-server';
+import { reuseConnections, startHttpServer } from './helpers/http-server';
 import type { TestServer } from './helpers/http-server';
 
 const soap = require('../lib/modules/soap') as OnvifSoapLike;
@@ -10,6 +10,8 @@ function envelope(body: string): string {
 }
 
 describe('soap module', () => {
+  reuseConnections();
+
   let server: TestServer | undefined;
 
   async function request(status: number, body: string): Promise<unknown> {
@@ -46,7 +48,13 @@ describe('soap module', () => {
       .rejects.toThrow('400 Bad Request - Sender not authorized');
   });
 
-  test.each([200, 400])('knows that a camera may have carried out a command that it refuses the second time (%d)', async (status) => {
+  test.each([
+    [400, envelope('<s:Fault><s:Reason><s:Text>Busy</s:Text></s:Reason></s:Fault>')],
+    [200, envelope('<s:Fault><s:Reason><s:Text>Busy</s:Text></s:Reason></s:Fault>')],
+    [200, envelope('<OtherResponse/>')],
+    [200, '<html>'],
+    [500, 'oops']
+  ])('knows that a camera may have carried out a command although it answers the second one with %d %s', async (status, body) => {
     let count = 0;
     server = await startHttpServer((_request, response) => {
       count += 1;
@@ -55,7 +63,7 @@ describe('soap module', () => {
         response.socket?.resetAndDestroy();
       } else {
         response.writeHead(count === 1 ? 200 : status);
-        response.end(envelope(count === 1 ? '<StopResponse/>' : '<s:Fault><s:Reason><s:Text>Busy</s:Text></s:Reason></s:Fault>'));
+        response.end(count === 1 ? envelope('<StopResponse/>') : body);
       }
     });
     const url = new URL(server.url);
@@ -63,7 +71,6 @@ describe('soap module', () => {
     await new Promise((resolve) => setImmediate(resolve));
     const error: unknown = await soap.requestCommand(url, 'ContinuousMove', '<soap/>').catch((cause: unknown) => cause);
     expect(count).toBe(3);
-    expect(String(error)).toContain('Busy');
     expect(isOutcomeUnknown(error)).toBe(true);
     expect(isNoResponse(error)).toBe(false);
   });

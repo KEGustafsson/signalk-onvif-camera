@@ -24,6 +24,13 @@ export interface Camera {
   readonly ptz: import('./ptz-channel').PtzChannel;
 }
 
+interface ConnectionAttempt {
+  credentials: Credentials;
+  /** The last time that a client has entered these credentials. */
+  entry: number;
+  promise: Promise<DeviceInformation | null>;
+}
+
 interface CameraState extends Camera {
   urn: string | null;
   xaddr: string;
@@ -36,7 +43,7 @@ interface CameraState extends Camera {
   /** How many times clients have entered credentials, and which of those are in use. */
   entryCount: number;
   currentEntry: number;
-  pending: { credentials: Credentials; promise: Promise<DeviceInformation | null> } | null;
+  pending: ConnectionAttempt | null;
   lastFailure: { error: Error; at: number } | null;
   missedProbes: number;
   lastSeenAt: number;
@@ -192,14 +199,15 @@ export class DeviceRegistry {
   public connect(target: Camera, override?: Credentials): Promise<DeviceInformation | null> {
     const camera = target as CameraState;
     const credentials = override ?? camera.credentials;
-    if (camera.pending && isSameCredentials(camera.pending.credentials, credentials)) {
-      return camera.pending.promise;
-    }
-
     // Cameras may answer simultaneous attempts in any order. What a client has
     // entered prevails over the saved credentials, and over what was entered before.
     const entry = override ? ++camera.entryCount : camera.currentEntry;
-    const isOutdated = (): boolean => entry < camera.currentEntry;
+    if (camera.pending && isSameCredentials(camera.pending.credentials, credentials)) {
+      camera.pending.entry = Math.max(camera.pending.entry, entry);
+      return camera.pending.promise;
+    }
+
+    const isOutdated = (): boolean => attempt.entry < camera.currentEntry;
     const device = this.createDevice(camera);
     device.setAuth(credentials.user, credentials.pass);
     const promise = new Promise<DeviceInformation | null>((resolve, reject) => {
@@ -219,7 +227,7 @@ export class DeviceRegistry {
         device.changeProfile(selectedProfile.token);
       }
       camera.device = device;
-      camera.currentEntry = entry;
+      camera.currentEntry = attempt.entry;
       camera.isConnected = true;
       camera.isEndpointConfirmed = true;
       camera.credentials = credentials;
@@ -229,7 +237,9 @@ export class DeviceRegistry {
       camera.rejections = 0;
       camera.failingSince = null;
       camera.renewAt = getServerTime() + camera.renewalInterval;
-      this.options.onConnected?.(camera, information);
+      if (this.isKnown(camera)) {
+        this.options.onConnected?.(camera, information);
+      }
       return information;
     }, (error: Error) => {
       if (!isOutdated() && isSameCredentials(credentials, camera.credentials)) {
@@ -247,7 +257,8 @@ export class DeviceRegistry {
         camera.pending = null;
       }
     });
-    camera.pending = { credentials, promise };
+    const attempt: ConnectionAttempt = { credentials, entry, promise };
+    camera.pending = attempt;
     return promise;
   }
 
@@ -303,8 +314,9 @@ export class DeviceRegistry {
       camera.renewalInterval = Math.min(camera.renewalInterval * 2, MAX_RENEWAL_INTERVAL_MS);
       const { device } = camera;
       this.connect(camera).catch((cause: Error) => {
-        if (camera.device !== device) {
-          // A client has connected the camera in the meantime.
+        if (camera.device !== device || !this.isKnown(camera)) {
+          // A client has connected the camera in the meantime, or it was found
+          // elsewhere.
           return;
         }
         this.options.log(`Failed to connect to ${camera.address} again: ${cause.message}`);
@@ -312,6 +324,11 @@ export class DeviceRegistry {
         this.options.onConnectionLost?.(camera);
       });
     }
+  }
+
+  /** Whether a camera is still in use, rather than forgotten or listed anew. */
+  private isKnown(camera: CameraState): boolean {
+    return this.cameras.get(camera.address) === camera;
   }
 
   private isRecentlySeen(camera: CameraState): boolean {

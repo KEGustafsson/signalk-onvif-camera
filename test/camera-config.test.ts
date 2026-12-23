@@ -55,6 +55,7 @@ describe('parseCameraAddress', () => {
     ['fe80::1', null],
     ['10.0.0.5', null],
     ['http://10.0.0.5/x:81', null],
+    ['http://10.0.0.5:0008080/onvif', 8080],
     ['http://admin:81@10.0.0.5', null]
   ])('finds the port that %p names, even if it is the usual one', (address, port) => {
     expect(getNamedPort(address)).toBe(port);

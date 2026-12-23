@@ -203,7 +203,12 @@ module.exports = function createPlugin(app: PluginApp): PluginDefinition {
     isConnected: (conn) => conn.readyState === WebSocketModule.OPEN,
     stop: (camera, until) => {
       app.debug(`The client that started a PTZ move is gone, stopping ${camera.address}`);
-      camera.ptz.stopPersistently(until).catch((error: Error) => {
+      // After a restart of the plugin, someone else may have taken over the camera.
+      const isTakenOver = (): boolean => {
+        const successor = session?.registry.find(camera.address);
+        return successor !== undefined && successor !== camera && successor.ptz.isUsed;
+      };
+      camera.ptz.stopPersistently(until, isTakenOver).catch((error: Error) => {
         app.debug(`Failed to stop ${camera.address}: ${error.message}`);
       });
     }

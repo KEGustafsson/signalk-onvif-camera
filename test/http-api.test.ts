@@ -1,6 +1,7 @@
 import { get as httpGet } from 'http';
 import type { IncomingMessage } from 'http';
 
+import { mockClock } from './helpers/clock';
 import { FakeCamera, JPEG_FRAME } from './helpers/fake-camera';
 import type { FakeCameraOptions } from './helpers/fake-camera';
 import { PluginHarness, waitFor } from './helpers/plugin-harness';
@@ -179,8 +180,7 @@ describe('HTTP API', () => {
       await waitFor(() => size > 0);
 
       await camera.stop();
-      const original = performance.now.bind(performance);
-      const time = jest.spyOn(performance, 'now').mockImplementation(() => original() + 3600000);
+      const restoreClock = mockClock((real) => real + 3600000);
       harness.discover([]);
       await search();
       await search();
@@ -191,7 +191,7 @@ describe('HTTP API', () => {
       await search();
       const before = size;
       await waitFor(() => size > before);
-      time.mockRestore();
+      restoreClock();
     });
 
     test('ends when another camera has got the address', async () => {
@@ -204,8 +204,7 @@ describe('HTTP API', () => {
       const viewer = await openStream();
       viewer.resume();
       const ended = new Promise((resolve) => viewer.on('end', resolve));
-      const original = performance.now.bind(performance);
-      const time = jest.spyOn(performance, 'now').mockImplementation(() => original() + 3600000);
+      const restoreClock = mockClock((real) => real + 3600000);
       await camera.stop();
       harness.discover([]);
       await search();
@@ -215,7 +214,7 @@ describe('HTTP API', () => {
       harness.discover([{ urn: 'stern', xaddrs: [camera.xaddr] }]);
       await search();
       await ended;
-      time.mockRestore();
+      restoreClock();
     });
 
     test('polls the camera at the same rate for any number of viewers', async () => {

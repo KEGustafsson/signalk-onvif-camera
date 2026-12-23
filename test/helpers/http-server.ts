@@ -1,4 +1,4 @@
-import { createServer } from 'http';
+import http, { createServer } from 'http';
 import type { RequestListener } from 'http';
 import type { AddressInfo } from 'net';
 
@@ -17,4 +17,18 @@ export async function startHttpServer(listener: RequestListener): Promise<TestSe
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   };
+}
+
+/** Makes HTTP clients reuse connections, which Node.js does by default since version 19. */
+export function reuseConnections(): void {
+  const { globalAgent } = http;
+
+  beforeAll(() => {
+    http.globalAgent = new http.Agent({ keepAlive: true });
+  });
+
+  afterAll(() => {
+    http.globalAgent.destroy();
+    http.globalAgent = globalAgent;
+  });
 }

@@ -238,6 +238,16 @@ describe('PtzChannel', () => {
       expect(sent).toHaveLength(2);
     });
 
+    test('gives up when it is no longer wanted', async () => {
+      let isObsolete = false;
+      const result = channel.stopPersistently(getServerTime() + 30000, () => isObsolete);
+      await finish(new Error('lost'));
+      isObsolete = true;
+      await jest.advanceTimersByTimeAsync(5000);
+      await result;
+      expect(sent).toEqual(['stop main']);
+    });
+
     test('goes on when the camera refuses what someone else has sent', async () => {
       const result = channel.stopPersistently(getServerTime() + 30000);
       await finish(new Error('lost'));

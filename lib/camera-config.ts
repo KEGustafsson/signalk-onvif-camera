@@ -62,7 +62,7 @@ export function normalizeAddressKey(address: string): string {
 
 /** The port that an address spells out, or null. */
 export function getNamedPort(address: string): number | null {
-  const port = address.trim().match(/^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/?#]*@)?(?:\[[^\]]*\]|[^:/?#]*):(\d{1,5})(?:[/?#]|$)/i)?.[1];
+  const port = address.trim().match(/^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/?#]*@)?(?:\[[^\]]*\]|[^:/?#]*):(\d+)(?:[/?#]|$)/i)?.[1];
   return port === undefined ? null : Number(port);
 }
 

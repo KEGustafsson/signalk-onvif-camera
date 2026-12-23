@@ -76,13 +76,12 @@ export function startMjpegStream(res: HttpResponseLike, options: MjpegStreamOpti
       const startedAt = getServerTime();
       let delay = options.interval;
       try {
-        const request = options.getFrame();
-        if (!request) {
-          stop();
+        const frame = await options.getFrame();
+        if (!isActive) {
           return;
         }
-        const frame = await request;
-        if (!isActive) {
+        if (!frame) {
+          stop();
           return;
         }
         failures = 0;

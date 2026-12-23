@@ -10,7 +10,7 @@ import type { AddressInfo, Server, Socket } from 'net';
 import { httpRequest, isOutcomeUnknown } from '../lib/modules/http-client';
 import type { HttpRequest, HttpResponse } from '../lib/modules/http-client';
 import { FakeCamera } from './helpers/fake-camera';
-import { startHttpServer } from './helpers/http-server';
+import { reuseConnections, startHttpServer } from './helpers/http-server';
 import type { TestServer } from './helpers/http-server';
 
 const limits = { timeout: 1000, deadline: 2000, maxSize: 1000 };
@@ -213,6 +213,8 @@ describe('httpRequest', () => {
     });
 
     describe('that close an idle connection just as it is reused', () => {
+      reuseConnections();
+
       const OK = 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok';
 
       /**

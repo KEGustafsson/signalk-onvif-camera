@@ -150,50 +150,20 @@ describe('WebSocket endpoint security', () => {
     await expect(crew.request('getProfiles', { address: ADDRESS })).resolves.toHaveProperty('result.current', 'sub');
   });
 
-  test('lets a user who may only move cameras stop the movement, but not that of others', async () => {
+  test('lets a user who may only move cameras stop them, too', async () => {
     startPlugin();
-    security.shouldAllowPut = (_request: unknown, _context: string, _source: unknown, path: string) => path.endsWith('.move');
+    let allowed = '.move';
+    security.shouldAllowPut = (_request: unknown, _context: string, _source: unknown, path: string) => path.endsWith(allowed);
     const client = await connectAs('crew-token');
-    const other = await connectAs('crew-token');
     await client.request('startDiscovery');
     await client.request('connect', { address: ADDRESS });
-    const move = (mover: WsClient): Promise<JsonRecord> => mover.request('ptzMove', { address: ADDRESS, speed: { x: 1 }, timeout: 30 });
-    const stop = (stopper: WsClient): Promise<JsonRecord> => stopper.request('ptzStop', { address: ADDRESS });
-    const unauthorized = { id: 'ptzStop', error: 'Unauthorized' };
-
-    await expect(stop(client)).resolves.toEqual(unauthorized);
-    camera.rejectedActions.add('ContinuousMove');
-    await expect(move(client)).resolves.toHaveProperty('error');
-    camera.rejectedActions.clear();
-    await expect(stop(client)).resolves.toEqual(unauthorized);
-
-    await move(client);
-    await expect(stop(other)).resolves.toEqual(unauthorized);
-    await move(other);
-    await expect(stop(client)).resolves.toEqual(unauthorized);
-    await expect(stop(other)).resolves.toMatchObject({ result: true });
-    await expect(stop(other)).resolves.toEqual(unauthorized);
-
-    // A button may be released before the camera has answered.
-    const release = camera.hold('ContinuousMove');
-    const moving = move(client);
-    await waitFor(() => camera.pendingActions.has('ContinuousMove'));
-    const stopping = stop(client);
-    release();
-    await expect(moving).resolves.toMatchObject({ result: true });
-    await expect(stopping).resolves.toMatchObject({ result: true });
+    await client.request('ptzMove', { address: ADDRESS, speed: { x: 1 }, timeout: 30 });
+    await expect(client.request('ptzStop', { address: ADDRESS })).resolves.toMatchObject({ result: true });
+    await expect(client.request('ptzHome', { address: ADDRESS })).resolves.toEqual({ id: 'ptzHome', error: 'Unauthorized' });
     expect(camera.actions.slice(-2)).toEqual(['ContinuousMove', 'Stop']);
-    await expect(stop(client)).resolves.toEqual(unauthorized);
 
-    // By the time the stop is carried out, the camera would move for someone else.
-    await move(client);
-    const proceed = camera.hold('ContinuousMove');
-    const taking = move(other);
-    await waitFor(() => camera.pendingActions.has('ContinuousMove'));
-    await expect(stop(client)).resolves.toEqual(unauthorized);
-    proceed();
-    await expect(taking).resolves.toMatchObject({ result: true });
-    expect(camera.actions.slice(-2)).toEqual(['ContinuousMove', 'ContinuousMove']);
+    allowed = '.home';
+    await expect(client.request('ptzStop', { address: ADDRESS })).resolves.toEqual({ id: 'ptzStop', error: 'Unauthorized' });
   });
 
   test('keeps working credentials when others connect or try different ones', async () => {
@@ -287,6 +257,19 @@ describe('WebSocket endpoint security', () => {
       await connectAndMove(30);
       harness.plugin.stop();
       await waitFor(() => camera.actions.includes('Stop'));
+    });
+
+    test('does not interrupt anyone who moves the camera after a restart of the plugin', async () => {
+      startPlugin();
+      const client = await connectAndMove(30);
+      camera.rejectedActions.add('Stop');
+      startPlugin();
+      client.drop();
+      await waitFor(() => camera.requests.some(({ action, status }) => action === 'Stop' && status === 400));
+      camera.rejectedActions.clear();
+      await connectAndMove(30);
+      await new Promise((resolve) => setTimeout(resolve, 1100)); // The plugin tries again after a second.
+      expect(camera.actions).not.toContain('Stop');
     });
 
     test('leaves the camera alone after an orderly stop', async () => {

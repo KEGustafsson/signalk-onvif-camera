@@ -1,5 +1,6 @@
 import { PtzOperators } from '../lib/ptz-operators';
 import type { PtzCommand } from '../lib/ptz-operators';
+import { mockClock } from './helpers/clock';
 
 const { RequestError } = require('../lib/modules/http-client') as typeof import('../lib/modules/http-client');
 
@@ -7,6 +8,7 @@ describe('PtzOperators', () => {
   let connected: Set<string>;
   let stop: jest.Mock<void, [string, number]>;
   let operators: PtzOperators<string, string>;
+  let restoreClock: () => void = () => undefined;
 
   interface Command {
     finish(error?: Error): Promise<void>;
@@ -41,6 +43,7 @@ describe('PtzOperators', () => {
   });
 
   afterEach(() => {
+    restoreClock();
     jest.restoreAllMocks();
   });
 
@@ -116,16 +119,17 @@ describe('PtzOperators', () => {
   });
 
   test('allows for the longer movement when it is unknown which one is going on', async () => {
-    const time = jest.spyOn(performance, 'now').mockReturnValue(0);
+    let time = 0;
+    restoreClock = mockClock(() => time);
     await move('a', { duration: 300000 }).finish();
     await move('b', { duration: 1000 }).finish(new RequestError('No response', true));
-    time.mockReturnValue(5000);
+    time = 5000;
     disconnect('b');
     expect(stop).toHaveBeenCalledTimes(1);
 
     await move('a', { duration: 300000 }).finish();
     await move('a', { duration: 1000 }).finish();
-    time.mockReturnValue(10000);
+    time = 10000;
     disconnect('a');
     expect(stop).toHaveBeenCalledTimes(1);
   });
@@ -137,35 +141,17 @@ describe('PtzOperators', () => {
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
-  test('knows whose movement a stop would end', async () => {
-    const first = move('a');
-    expect(operators.isOperator('bow', 'a')).toBe(true);
-    await first.finish();
-    expect(operators.isOperator('bow', 'a')).toBe(true);
-    expect(operators.isOperator('bow', 'b')).toBe(false);
-
-    const second = move('b');
-    expect(operators.isOperator('bow', 'a')).toBe(false);
-    expect(operators.isOperator('bow', 'b')).toBe(true);
-    await second.finish(new Error('refused'));
-    expect(operators.isOperator('bow', 'a')).toBe(true);
-
-    const stopping = run({ client: 'a' });
-    expect(operators.isOperator('bow', 'a')).toBe(true);
-    await stopping.finish();
-    expect(operators.isOperator('bow', 'a')).toBe(false);
-  });
-
   test('knows how long a client has to stay', async () => {
-    const time = jest.spyOn(performance, 'now').mockReturnValue(0);
+    let time = 0;
+    restoreClock = mockClock(() => time);
     const command = move('a', { duration: 1000 });
-    time.mockReturnValue(60000); // Connecting may take long.
+    time = 60000; // Connecting may take long.
     expect(operators.isMoving('a')).toBe(true);
     await command.finish();
-    time.mockReturnValue(60999);
+    time = 60999;
     expect(operators.isMoving('a')).toBe(true);
     expect(operators.isMoving('b')).toBe(false);
-    time.mockReturnValue(61000);
+    time = 61000;
     expect(operators.isMoving('a')).toBe(false);
   });
 

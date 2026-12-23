@@ -98,8 +98,9 @@ export class PtzChannel {
   /**
    * Stops the camera, trying again until the given time unless it accepts another
    * command. For when nobody is there to notice that stopping failed.
+   * @param isObsolete asked before each further attempt
    */
-  public async stopPersistently(until: number): Promise<void> {
+  public async stopPersistently(until: number, isObsolete: () => boolean = () => false): Promise<void> {
     let attempt = this.stop();
     for (;;) {
       try {
@@ -114,8 +115,13 @@ export class PtzChannel {
       await new Promise((resolve) => setTimeout(resolve, STOP_RETRY_DELAY_MS));
       // Commands of others go first. If the camera accepts one, how it moves is no
       // longer our business. If not, it still does what it has to be stopped from.
-      attempt = this.enqueue([], { ...this.createStop(), isNeeded: () => this.successCount === successCount });
+      attempt = this.enqueue([], { ...this.createStop(), isNeeded: () => this.successCount === successCount && !isObsolete() });
     }
+  }
+
+  /** Whether the camera has carried out any command. */
+  public get isUsed(): boolean {
+    return this.successCount > 0;
   }
 
   /** Accepts nothing but stops from now on, and drops all other commands that are waiting. */

@@ -42,11 +42,18 @@ function getChild(value: unknown, name: string): unknown {
 
 // Cameras report wrong credentials as an HTTP status, a fault code or only in
 // the text of a fault.
-function createCameraError(message: string, details: string, isRepeated: boolean): Error {
-  const options = isRepeated ? { cause: new RepeatedRequestError('The first answer was lost') } : undefined;
+function createCameraError(message: string, details: string): Error {
   return /^401\b|not\s*authori[sz]ed|unauthori[sz]ed|authori[sz]ation (failed|required)|failed authentication/i.test(details)
-    ? new UnauthorizedError(message, options)
-    : new Error(message, options);
+    ? new UnauthorizedError(message)
+    : new Error(message);
+}
+
+/** Notes in an error that it may only concern the repetition of a request. */
+function markIfRepeated(error: Error, isRepeated: boolean): Error {
+  if(isRepeated) {
+    error.cause = new RepeatedRequestError('The first answer was lost');
+  }
+  return error;
 }
 
 // The text of an element, which xml2js represents as a string, as an object when
@@ -94,36 +101,22 @@ OnvifSoap.prototype.parse = function (this: OnvifSoapState, soap: string) {
 *
 * The credentials for HTTP authentication are taken from the oxaddr URL.
 * ---------------------------------------------------------------- */
-OnvifSoap.prototype.requestCommand = function (this: OnvifSoapState, oxaddr: URL, method_name: string, soap: string) {
-  const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let xml = '';
-    let isRepeated = false;
-    this._request(oxaddr, soap, REPEATABLE_METHODS.test(method_name)).then((res) => {
-      ({ xml, isRepeated } = res);
-      return this.parse(xml);
-    }).then((result: UnknownRecord) => {
-      const fault = this._getFaultReason(result);
-      if(fault) {
-        reject(createCameraError(fault, `${fault} ${this._getFaultCode(result)}`, isRepeated));
-      } else {
-        const parsed = this._parseResponseResult(method_name, result);
-        if(parsed) {
-          const res = {
-            'soap'     : xml,
-            'converted': result,
-            'data': parsed
-          };
-          resolve(res);
-        } else {
-          const err = new Error('The device seems to not support the ' + method_name + '() method.');
-          reject(err);
-        }
-      }
-    }).catch((error) => {
-      reject(error);
-    });
-  });
-  return promise;
+OnvifSoap.prototype.requestCommand = async function (this: OnvifSoapState, oxaddr: URL, method_name: string, soap: string): Promise<SoapCommandResult> {
+  const { xml, isRepeated } = await this._request(oxaddr, soap, REPEATABLE_METHODS.test(method_name));
+  try {
+    const result = await this.parse(xml);
+    const fault = this._getFaultReason(result);
+    if(fault) {
+      throw createCameraError(fault, `${fault} ${this._getFaultCode(result)}`);
+    }
+    const parsed = this._parseResponseResult(method_name, result);
+    if(!parsed) {
+      throw new Error('The device seems to not support the ' + method_name + '() method.');
+    }
+    return { 'soap': xml, 'converted': result, 'data': parsed };
+  } catch(error) {
+    throw markIfRepeated(error as Error, isRepeated);
+  }
 };
 
 OnvifSoap.prototype._parseResponseResult = function (method_name: string, res: UnknownRecord): UnknownRecord | null {
@@ -168,7 +161,7 @@ OnvifSoap.prototype._request = async function (this: OnvifSoapState, oxaddr: URL
 
   const status = `${response.statusCode} ${response.statusMessage}`;
   const [reason, code] = await this.parse(xml).then((parsed) => [this._getFaultReason(parsed), this._getFaultCode(parsed)], () => ['', '']);
-  throw createCameraError(reason ? `${status} - ${reason}` : status, `${status} ${reason} ${code}`, isRepeated);
+  throw markIfRepeated(createCameraError(reason ? `${status} - ${reason}` : status, `${status} ${reason} ${code}`), isRepeated);
 };
 
 OnvifSoap.prototype._getFaultCode = function (r: UnknownRecord): string {

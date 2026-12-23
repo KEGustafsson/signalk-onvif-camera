@@ -32,7 +32,7 @@ export interface PtzCommand<TClient> {
 
 export class PtzOperators<TCamera, TClient> {
   private readonly movements = new Map<TCamera, { client: TClient; until: number }>();
-  /** The commands that are on their way to each camera, in order. */
+  /** The commands that are on their way to each camera. */
   private readonly pending = new Map<TCamera, Array<PtzCommand<TClient>>>();
 
   constructor(private readonly options: PtzOperatorsOptions<TCamera, TClient>) {}
@@ -68,16 +68,6 @@ export class PtzOperators<TCamera, TClient> {
         this.stopIfAbandoned(camera);
       }
     }
-  }
-
-  /**
-   * Whether a stop sent now would end what a client has started, rather than what
-   * someone else has. Commands that are on their way will have been carried out by
-   * then, so the last one of them counts.
-   */
-  public isOperator(camera: TCamera, client: TClient): boolean {
-    const last = this.pending.get(camera)?.slice(-1)[0] ?? this.movements.get(camera);
-    return last?.client === client;
   }
 
   /** Whether a client is moving any camera, or about to. */

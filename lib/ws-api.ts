@@ -40,8 +40,8 @@ interface CommandContext {
 }
 
 interface Command {
-  /** The Signal K path that needs PUT permission, or null for commands that only read. */
-  getWritePath?(params: UnknownRecord): string | null;
+  /** The Signal K paths of which one needs PUT permission. None for commands that only read. */
+  getWritePaths?(params: UnknownRecord): string[];
   run(context: CommandContext): unknown;
 }
 
@@ -70,17 +70,19 @@ export class WsApi {
     connect: {
       // Connecting with the configured credentials is how a client starts
       // viewing, so it is open to read-only users; replacing them is not.
-      getWritePath: ({ user, pass }) => (user !== undefined || pass !== undefined ? CAMERA_BASE_PATH : null),
+      getWritePaths: ({ user, pass }) => (user !== undefined || pass !== undefined ? [CAMERA_BASE_PATH] : []),
       run: (context) => this.connect(context)
     },
     fetchSnapshot: { run: (context) => this.fetchSnapshot(context) },
     getProfiles: { run: (context) => this.getProfiles(context) },
-    changeProfile: { getWritePath: () => CAMERA_BASE_PATH, run: (context) => this.changeProfile(context) },
+    changeProfile: { getWritePaths: () => [CAMERA_BASE_PATH], run: (context) => this.changeProfile(context) },
     getStreams: { run: (context) => this.getStreams(context) },
     getDeviceInfo: { run: (context) => this.getDeviceInfo(context) },
-    ptzMove: { getWritePath: () => `${PTZ_BASE_PATH}.move`, run: (context) => this.ptzMove(context) },
-    ptzStop: { getWritePath: () => `${PTZ_BASE_PATH}.stop`, run: (context) => this.ptzStop(context) },
-    ptzHome: { getWritePath: () => `${PTZ_BASE_PATH}.home`, run: (context) => this.ptzHome(context) }
+    ptzMove: { getWritePaths: () => [`${PTZ_BASE_PATH}.move`], run: (context) => this.ptzMove(context) },
+    // Whoever may move a camera can bring it to a halt anyway, by moving it at no
+    // speed, and must be able to release a button.
+    ptzStop: { getWritePaths: () => [`${PTZ_BASE_PATH}.stop`, `${PTZ_BASE_PATH}.move`], run: (context) => this.ptzStop(context) },
+    ptzHome: { getWritePaths: () => [`${PTZ_BASE_PATH}.home`], run: (context) => this.ptzHome(context) }
   };
 
   constructor(private readonly options: WsApiOptions) {}
@@ -136,12 +138,8 @@ export class WsApi {
         this.send(conn, { requestId, error: `Unknown method: ${method}` });
         return;
       }
-      const writePath = command.getWritePath?.(params) ?? null;
-      // Whoever has set a camera in motion can stop it, too.
-      const isAllowed = writePath === null
-        || this.options.isWriteAllowed(request, writePath)
-        || (method === 'ptzStop' && this.isOperator(conn, params.address));
-      if (!isAllowed) {
+      const writePaths = command.getWritePaths?.(params) ?? [];
+      if (writePaths.length > 0 && !writePaths.some((path) => this.options.isWriteAllowed(request, path))) {
         throw new Error('Unauthorized');
       }
       const service = this.getService();
@@ -154,11 +152,6 @@ export class WsApi {
     } catch (error) {
       respond({ error: (error as Error).message });
     }
-  }
-
-  private isOperator(conn: WsSocket, address: unknown): boolean {
-    const camera = typeof address === 'string' ? this.options.getService()?.registry.find(address) : undefined;
-    return camera !== undefined && this.options.ptzOperators.isOperator(camera, conn);
   }
 
   private getService(): CameraService {

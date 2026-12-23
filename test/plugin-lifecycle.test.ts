@@ -3,6 +3,7 @@
  * them to Signal K and reporting its status.
  */
 
+import { mockClock } from './helpers/clock';
 import { FakeCamera } from './helpers/fake-camera';
 import { PluginHarness, waitFor } from './helpers/plugin-harness';
 
@@ -66,8 +67,7 @@ describe('plugin lifecycle', () => {
 
   test('reports a camera that is gone, and connects to it again when it is back', async () => {
     let skipped = 0;
-    const original = performance.now.bind(performance);
-    const time = jest.spyOn(performance, 'now').mockImplementation(() => original() + skipped);
+    const restoreClock = mockClock((real) => real + skipped);
     try {
       harness.start({ enableSignalKIntegration: true, cameras: [{ address: `${ADDRESS}:${camera.port}`, nickname: 'Bow' }] });
       expect((await harness.get('/snapshot', { address: ADDRESS })).status).toBe(200);
@@ -85,7 +85,7 @@ describe('plugin lifecycle', () => {
       expect((await harness.get('/snapshot', { address: ADDRESS })).status).toBe(200);
       expect(harness.published['sensors.camera.bow']).toMatchObject({ connected: true });
     } finally {
-      time.mockRestore();
+      restoreClock();
     }
   });
 

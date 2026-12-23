@@ -80,6 +80,15 @@ describe('startMjpegStream', () => {
     expect(onEnd).toHaveBeenCalledTimes(1);
   });
 
+  test('lets the caller finish before it reports an early end', async () => {
+    getFrame.mockReturnValue(null);
+    start();
+    expect(onEnd).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(response.end).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
   test('disconnects a viewer that has stopped reading', async () => {
     response.isFull = true;
     start();

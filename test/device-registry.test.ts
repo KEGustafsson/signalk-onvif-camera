@@ -3,6 +3,7 @@ import { DeviceRegistry } from '../lib/device-registry';
 import type { DeviceFactory, DeviceRegistryOptions } from '../lib/device-registry';
 import { RequestError, UnauthorizedError } from '../lib/modules/http-client';
 import type { DeviceInformation, OnvifDiscoveryDevice } from '../lib/types';
+import { mockClock } from './helpers/clock';
 
 type InitCallback = (error: Error | null, information?: DeviceInformation) => void;
 
@@ -50,6 +51,7 @@ function found(xaddr: string, urn = xaddr, name = ''): OnvifDiscoveryDevice {
 describe('DeviceRegistry', () => {
   const defaultCredentials = { user: 'default', pass: 'pw' };
   let now: number;
+  let restoreClock: () => void;
 
   function create(cameras: unknown[] = [], options: Partial<DeviceRegistryOptions> = {}): DeviceRegistry {
     return new DeviceRegistry({
@@ -76,11 +78,11 @@ describe('DeviceRegistry', () => {
   beforeEach(() => {
     StubDevice.created = [];
     now = 1e12;
-    jest.spyOn(performance, 'now').mockImplementation(() => now);
+    restoreClock = mockClock(() => now);
   });
 
   afterEach(() => {
-    jest.restoreAllMocks();
+    restoreClock();
   });
 
   describe('known cameras', () => {
@@ -355,6 +357,51 @@ describe('DeviceRegistry', () => {
       expect(onConnected).toHaveBeenCalledTimes(1);
       void registry.connect(camera);
       expect(StubDevice.last.auth).toEqual(['second', '']);
+    });
+
+    test('follow what was entered last even if someone is connecting with that already', async () => {
+      const registry = create([{ address: '10.0.0.1' }]);
+      const camera = get(registry, '10.0.0.1');
+      const other = registry.connect(camera, { user: 'other', pass: '' });
+      const otherDevice = StubDevice.last;
+      const viewing = registry.ensureConnected(camera);
+      const device = StubDevice.last;
+      const chosen = registry.connect(camera, { ...defaultCredentials });
+      expect(StubDevice.last).toBe(device);
+      device.finishInit(null);
+      await Promise.all([viewing, chosen]);
+      otherDevice.finishInit(null);
+      await other;
+      expect(camera.device).toBe(device);
+    });
+
+    test('are not reported for a camera that is listed anew in the meantime', async () => {
+      const onConnected = jest.fn();
+      const onConnectionLost = jest.fn();
+      const registry = create([], { onConnected, onConnectionLost });
+      registry.update([found('http://10.0.0.1/onvif', 'a')]);
+      const former = get(registry, '10.0.0.1');
+      const attempt = registry.connect(former);
+      StubDevice.last.finishInit(null);
+      await attempt;
+      onConnected.mockClear();
+
+      now += 3600000;
+      registry.markFailed(former, new UnauthorizedError('401'));
+      const renewal = StubDevice.last;
+      const late = registry.connect(former, { user: 'x', pass: '' });
+      const lateDevice = StubDevice.last;
+      now += 3600000;
+      registry.update([]);
+      registry.update([]);
+      registry.update([]);
+      registry.update([found('http://10.0.0.1/onvif', 'a')]);
+      expect(get(registry, '10.0.0.1')).not.toBe(former);
+      renewal.finishInit(new UnauthorizedError('401'));
+      lateDevice.finishInit(null);
+      await late;
+      expect(onConnected).not.toHaveBeenCalled();
+      expect(onConnectionLost).not.toHaveBeenCalled();
     });
 
     test('are tried ever less often with a password that the camera rejects', async () => {
