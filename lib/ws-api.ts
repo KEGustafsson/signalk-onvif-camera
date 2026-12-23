@@ -262,8 +262,8 @@ export class WsApi {
     await this.options.saveCamera({ ...entry, address: registry.findForSetup(entry.address)?.configAddress ?? entry.address });
     const camera = registry.findForSetup(entry.address)?.camera;
     if (camera) {
-      // Failing is fine here: the state tells how the camera is doing.
-      await registry.connect(camera).catch(() => undefined);
+      // Not worth waiting for, which may take long. The state tells how it goes.
+      registry.connect(camera).catch(() => undefined);
     }
     return { address: camera?.address ?? entry.address };
   }

@@ -2,7 +2,7 @@
  * The dialogs for setting up cameras, their details and their saved positions.
  */
 
-import { getCameraChanges } from './camera-changes';
+import { getCameraChanges, isAccessChanged } from './camera-changes';
 import { create, createIcon, find } from './dom';
 import { splitPresets } from './presets';
 import type { Camera, CameraProfile, Preset } from './types';
@@ -102,7 +102,7 @@ export class CameraDialog {
       pass: this.getField('pass').value
     });
     await this.run(async (isCurrent) => {
-      if (!force) {
+      if (!force && isAccessChanged(this.camera, entry)) {
         await this.request('testCamera', entry);
       }
       // Nothing has been changed yet if the dialog was closed in the meantime.

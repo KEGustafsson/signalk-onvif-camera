@@ -50,6 +50,17 @@ describe('webapp state and setup', () => {
     return (await client.request('getState')).result as State;
   }
 
+  /** Gets the state once no camera is being connected any more. */
+  async function getSettledState(): Promise<State> {
+    for (;;) {
+      const state = await getState();
+      if (state.cameras.every(({ status }) => status !== 'connecting')) {
+        return state;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
   afterEach(async () => {
     await harness.stop();
     await camera.stop();
@@ -132,7 +143,7 @@ describe('webapp state and setup', () => {
           { address, name: 'Stern', userName: 'onvif', password: 'secret' }
         ]
       }]);
-      expect((await getState()).cameras).toMatchObject([{ name: 'Other' }, { name: 'Stern', status: 'connected', isConfigured: true }]);
+      expect((await getSettledState()).cameras).toMatchObject([{ name: 'Other' }, { name: 'Stern', status: 'connected', isConfigured: true }]);
     });
 
     test('can be tried without saving anything', async () => {
@@ -144,7 +155,7 @@ describe('webapp state and setup', () => {
       expect((await getState()).cameras).toEqual([]);
       await expect(client.request('saveCamera', { address, user: 'onvif', pass: 'wrong' })).resolves.toHaveProperty('result');
       expect(saved).toHaveLength(1);
-      expect((await getState()).cameras).toMatchObject([{ status: 'unauthorized' }]);
+      expect((await getSettledState()).cameras).toMatchObject([{ status: 'unauthorized' }]);
     });
 
     test('says what is wrong with an address', async () => {
@@ -166,7 +177,7 @@ describe('webapp state and setup', () => {
       await harness.get('/snapshot', { address: ADDRESS });
       expect((await getState()).cameras).toMatchObject([{ status: 'unauthorized', isConfigured: false }]);
       await client.request('saveCamera', { address: ADDRESS, user: 'onvif', pass: 'secret' });
-      expect((await getState()).cameras).toMatchObject([{ name: 'Found', status: 'connected', isConfigured: true }]);
+      expect((await getSettledState()).cameras).toMatchObject([{ name: 'Found', status: 'connected', isConfigured: true }]);
       expect((await harness.get('/snapshot', { address: ADDRESS })).status).toBe(200);
     });
 
@@ -187,7 +198,7 @@ describe('webapp state and setup', () => {
       await expect(client.request('testCamera', { address, user: '', pass: '' })).resolves.toHaveProperty('result');
       await client.request('saveCamera', { address, name: '', user: '', pass: '' });
       expect(saved[1].cameras).toEqual([{ address }]);
-      expect((await getState()).cameras[0]).toMatchObject({ name: 'Found', status: 'connected', settings: { name: null, userName: null, hasPassword: false } });
+      expect((await getSettledState()).cameras[0]).toMatchObject({ name: 'Found', status: 'connected', settings: { name: null, userName: null, hasPassword: false } });
     });
 
     test('does not take the default password for that of another user', async () => {
@@ -198,9 +209,18 @@ describe('webapp state and setup', () => {
     });
 
     test('keeps the Signal K path of a camera that others may be using', async () => {
-      await setUp({ enableSignalKIntegration: true, cameras: [{ address: '10.0.0.9', name: 'Bow' }] });
-      await client.request('saveCamera', { address: '10.0.0.9', name: 'Anchor' });
-      expect(saved[0].cameras).toEqual([{ address: '10.0.0.9', name: 'Anchor', nickname: 'bow' }]);
+      await setUp({ enableSignalKIntegration: true, cameras: [{ address: '127.0.0.9', name: 'Bow' }] });
+      await client.request('saveCamera', { address: '127.0.0.9', name: 'Anchor' });
+      expect(saved[0].cameras).toEqual([{ address: '127.0.0.9', name: 'Anchor', nickname: 'bow' }]);
+    });
+
+    test('does not wait for a camera that does not answer', async () => {
+      await setUp();
+      const release = camera.hold('GetSystemDateAndTime');
+      await expect(client.request('saveCamera', { address: ADDRESS, name: 'Anchor' })).resolves.toHaveProperty('result');
+      expect((await getState()).cameras).toMatchObject([{ name: 'Anchor', status: 'connecting' }]);
+      release();
+      expect((await getSettledState()).cameras).toMatchObject([{ name: 'Anchor', status: 'connected' }]);
     });
 
     test('removes a camera', async () => {

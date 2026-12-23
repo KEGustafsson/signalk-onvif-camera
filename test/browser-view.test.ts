@@ -1,4 +1,4 @@
-import { getCameraChanges } from '../src/camera-changes';
+import { getCameraChanges, isAccessChanged } from '../src/camera-changes';
 import { getColorMode, toggleColorMode } from '../src/color-mode';
 import { FULL_VIEW, MAX_SCALE, pan, toTransform, zoomAt } from '../src/digital-zoom';
 import { getFreshness } from '../src/freshness';
@@ -138,6 +138,16 @@ describe('ServerClock', () => {
     clock.addSample(0, 10, 500_005);
     clock.addSample(3_600_000, 3_600_100, 500_050);
     expect(clock.toLocal(500_050)).toBe(3_600_050);
+  });
+});
+
+describe('isAccessChanged', () => {
+  test('is about what it takes to reach the camera, not its name', () => {
+    const camera = { settings: { name: 'Bow', userName: 'onvif', hasPassword: true } };
+    expect(isAccessChanged(camera, { address: '10.0.0.1', name: 'Anchor' })).toBe(false);
+    expect(isAccessChanged(camera, { address: '10.0.0.1', pass: 'new' })).toBe(true);
+    expect(isAccessChanged(camera, { address: '10.0.0.1', user: '' })).toBe(true);
+    expect(isAccessChanged(null, { address: '10.0.0.1', name: 'Anchor' })).toBe(true);
   });
 });
 
