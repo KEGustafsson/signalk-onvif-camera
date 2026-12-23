@@ -176,7 +176,7 @@ const OnvifServiceDevice = function (this: OnvifServiceDeviceState, params: Serv
   this.user = '';
   this.pass = '';
 
-  let err_msg = '';
+  let err_msg: string;
 
   if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
     throw new Error('The value of "params" was invalid: ' + err_msg);
@@ -372,7 +372,7 @@ OnvifServiceDevice.prototype.getScopes = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.setScopes = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -423,7 +423,7 @@ OnvifServiceDevice.prototype.setScopes = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.addScopes = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -474,7 +474,7 @@ OnvifServiceDevice.prototype.addScopes = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.removeScopes = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -544,7 +544,7 @@ OnvifServiceDevice.prototype.getHostname = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.setHostname = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -602,7 +602,7 @@ OnvifServiceDevice.prototype.getDNS = function (callback) {
           }
           result['data'] = di;
         }
-      } catch(e) {
+      } catch (_error) {
         // Ignore parsing errors
       }
       resolve(result);
@@ -642,7 +642,7 @@ OnvifServiceDevice.prototype.getDNS = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.setDNS = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -819,7 +819,7 @@ OnvifServiceDevice.prototype.getNetworkProtocols = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.setNetworkProtocols = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -938,7 +938,7 @@ OnvifServiceDevice.prototype.getNetworkDefaultGateway = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.setNetworkDefaultGateway = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1113,7 +1113,7 @@ OnvifServiceDevice.prototype._parseGetSystemDateAndTime = function (s) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.setSystemDateAndTime = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1235,7 +1235,7 @@ OnvifServiceDevice.prototype.getUsers = function (callback) {
             response['User'] = [users];
           }
         }
-      } catch(e) {
+      } catch (_error) {
         // Ignore parsing errors
       }
       resolve(result);
@@ -1272,7 +1272,7 @@ OnvifServiceDevice.prototype.getUsers = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.createUsers = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1354,7 +1354,7 @@ OnvifServiceDevice.prototype.createUsers = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.deleteUsers = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1423,7 +1423,7 @@ OnvifServiceDevice.prototype.deleteUsers = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.setUser = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1560,7 +1560,7 @@ OnvifServiceDevice.prototype.getNTP = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.setNTP = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1738,7 +1738,7 @@ OnvifServiceDevice.prototype.getIPAddressFilter = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.setIPAddressFilter = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1816,7 +1816,7 @@ OnvifServiceDevice.prototype.setIPAddressFilter = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceDevice.prototype.getServices = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;

@@ -113,7 +113,7 @@ const OnvifServicePtz = function (this: OnvifServicePtzState, params: ServiceMod
   this.user = '';
   this.pass = '';
 
-  let err_msg = '';
+  let err_msg: string;
 
   if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
     throw new Error('The value of "params" was invalid: ' + err_msg);
@@ -199,7 +199,7 @@ OnvifServicePtz.prototype.getNodes = function (callback) {
         if(!Array.isArray(d)) {
           result['data']['PTZNode'] = [d];
         }
-      } catch(e) {
+      } catch (_error) {
         // Ignore parsing errors
       }
       resolve(result);
@@ -225,7 +225,7 @@ OnvifServicePtz.prototype.getNodes = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.getNode = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -271,7 +271,7 @@ OnvifServicePtz.prototype.getConfigurations = function (callback) {
         if(!Array.isArray(d)) {
           result['data']['PTZConfiguration'] = [d];
         }
-      } catch(e) {
+      } catch (_error) {
         // Ignore parsing errors
       }
       resolve(result);
@@ -300,7 +300,7 @@ OnvifServicePtz.prototype.getConfigurations = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.getConfiguration = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -340,7 +340,7 @@ OnvifServicePtz.prototype.getConfiguration = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.getConfigurationOptions = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -381,7 +381,7 @@ OnvifServicePtz.prototype.getConfigurationOptions = function (params, callback) 
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.getStatus = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -435,7 +435,7 @@ OnvifServicePtz.prototype.getStatus = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.continuousMove = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -521,7 +521,7 @@ OnvifServicePtz.prototype.continuousMove = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.absoluteMove = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -622,7 +622,7 @@ OnvifServicePtz.prototype.absoluteMove = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.relativeMove = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -693,7 +693,7 @@ OnvifServicePtz.prototype.relativeMove = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.stop = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -760,7 +760,7 @@ OnvifServicePtz.prototype.stop = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.gotoHomePosition = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -815,7 +815,7 @@ OnvifServicePtz.prototype.gotoHomePosition = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.setHomePosition = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -863,7 +863,7 @@ OnvifServicePtz.prototype.setHomePosition = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.setPreset = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -935,7 +935,7 @@ OnvifServicePtz.prototype.setPreset = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.getPresets = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -987,7 +987,7 @@ OnvifServicePtz.prototype.getPresets = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.gotoPreset = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1063,7 +1063,7 @@ OnvifServicePtz.prototype.gotoPreset = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServicePtz.prototype.removePreset = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;

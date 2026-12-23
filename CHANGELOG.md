@@ -68,3 +68,4 @@
   - New PUT path `sensors.camera.ptz.preset` to go to a saved position
   - The plugin no longer writes to its installation directory
   - Include the app icon in builds from the repository
+  - Update the development tools

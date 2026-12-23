@@ -76,7 +76,7 @@ const OnvifServiceMedia = function (this: OnvifServiceMediaState, params: Servic
   this.user = '';
   this.pass = '';
 
-  let err_msg = '';
+  let err_msg: string;
 
   if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
     throw new Error('The value of "params" was invalid: ' + err_msg);
@@ -160,7 +160,7 @@ OnvifServiceMedia.prototype.setAuth = function (user, pass) {
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getStreamUri = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -244,7 +244,7 @@ OnvifServiceMedia.prototype.getVideoEncoderConfigurations = function (callback) 
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getVideoEncoderConfiguration = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -289,7 +289,7 @@ OnvifServiceMedia.prototype.getVideoEncoderConfiguration = function (params, cal
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getCompatibleVideoEncoderConfigurations = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -335,7 +335,7 @@ OnvifServiceMedia.prototype.getCompatibleVideoEncoderConfigurations = function (
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getVideoEncoderConfigurationOptions = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -394,7 +394,7 @@ OnvifServiceMedia.prototype.getVideoEncoderConfigurationOptions = function (para
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getGuaranteedNumberOfVideoEncoderInstances = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -463,7 +463,7 @@ OnvifServiceMedia.prototype.getProfiles = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getProfile = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -509,7 +509,7 @@ OnvifServiceMedia.prototype.getProfile = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.createProfile = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -564,7 +564,7 @@ OnvifServiceMedia.prototype.createProfile = function (params, callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.deleteProfile = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -633,7 +633,7 @@ OnvifServiceMedia.prototype.getVideoSources = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getVideoSourceConfiguration = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -706,7 +706,7 @@ OnvifServiceMedia.prototype.getVideoSourceConfigurations = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.addVideoSourceConfiguration = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -757,7 +757,7 @@ OnvifServiceMedia.prototype.addVideoSourceConfiguration = function (params, call
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getCompatibleVideoSourceConfigurations = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -804,7 +804,7 @@ OnvifServiceMedia.prototype.getCompatibleVideoSourceConfigurations = function (p
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getVideoSourceConfigurationOptions = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -863,7 +863,7 @@ OnvifServiceMedia.prototype.getVideoSourceConfigurationOptions = function (param
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getMetadataConfiguration = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -936,7 +936,7 @@ OnvifServiceMedia.prototype.getMetadataConfigurations = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.addMetadataConfiguration = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -987,7 +987,7 @@ OnvifServiceMedia.prototype.addMetadataConfiguration = function (params, callbac
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getCompatibleMetadataConfigurations = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1034,7 +1034,7 @@ OnvifServiceMedia.prototype.getCompatibleMetadataConfigurations = function (para
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getMetadataConfigurationOptions = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1117,7 +1117,7 @@ OnvifServiceMedia.prototype.getAudioSources = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getAudioSourceConfiguration = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1190,7 +1190,7 @@ OnvifServiceMedia.prototype.getAudioSourceConfigurations = function (callback) {
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.addAudioSourceConfiguration = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1241,7 +1241,7 @@ OnvifServiceMedia.prototype.addAudioSourceConfiguration = function (params, call
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getCompatibleAudioSourceConfigurations = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1288,7 +1288,7 @@ OnvifServiceMedia.prototype.getCompatibleAudioSourceConfigurations = function (p
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getAudioSourceConfigurationOptions = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1347,7 +1347,7 @@ OnvifServiceMedia.prototype.getAudioSourceConfigurationOptions = function (param
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getAudioEncoderConfiguration = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1420,7 +1420,7 @@ OnvifServiceMedia.prototype.getAudioEncoderConfigurations = function (callback) 
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.addAudioEncoderConfiguration = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1471,7 +1471,7 @@ OnvifServiceMedia.prototype.addAudioEncoderConfiguration = function (params, cal
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getCompatibleAudioEncoderConfigurations = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1518,7 +1518,7 @@ OnvifServiceMedia.prototype.getCompatibleAudioEncoderConfigurations = function (
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getAudioEncoderConfigurationOptions = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1579,7 +1579,7 @@ OnvifServiceMedia.prototype.getAudioEncoderConfigurationOptions = function (para
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.startMulticastStreaming = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1626,7 +1626,7 @@ OnvifServiceMedia.prototype.startMulticastStreaming = function (params, callback
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.stopMulticastStreaming = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;
@@ -1671,7 +1671,7 @@ OnvifServiceMedia.prototype.stopMulticastStreaming = function (params, callback)
 * ---------------------------------------------------------------- */
 OnvifServiceMedia.prototype.getSnapshotUri = function (params, callback) {
   const promise = new Promise<SoapCommandResult>((resolve, reject) => {
-    let err_msg = '';
+    let err_msg: string;
     if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
       reject(new Error('The value of "params" was invalid: ' + err_msg));
       return;

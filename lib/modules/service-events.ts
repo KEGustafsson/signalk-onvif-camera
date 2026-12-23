@@ -51,7 +51,7 @@ function OnvifServiceEvents(this: OnvifServiceEventsState, params: ServiceModule
   this.user = '';
   this.pass = '';
 
-  let err_msg = '';
+  let err_msg: string;
 
   if((err_msg = mOnvifSoap.isInvalidValue(params, 'object'))) {
     throw new Error('The value of "params" was invalid: ' + err_msg);

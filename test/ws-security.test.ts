@@ -408,7 +408,11 @@ describe('WebSocket endpoint security', () => {
 describe('parseCookies', () => {
   test('parses, unquotes and decodes cookies', () => {
     expect({ ...parseCookies('a=1; b="two"; c=x%20y; d=%E0%A4%A; e=k=v; =bad; flag') }).toEqual({
-      a: '1', b: 'two', c: 'x y', d: '%E0%A4%A', e: 'k=v'
+      a: '1',
+      b: 'two',
+      c: 'x y',
+      d: '%E0%A4%A',
+      e: 'k=v'
     });
   });
 

@@ -114,7 +114,7 @@ OnvifSoap.prototype.requestCommand = async function (this: OnvifSoapState, oxadd
       throw new Error('The device seems to not support the ' + method_name + '() method.');
     }
     return { 'soap': xml, 'converted': result, 'data': parsed };
-  } catch(error) {
+  } catch (error) {
     throw markIfRepeated(error as Error, isRepeated);
   }
 };
