@@ -55,6 +55,14 @@ describe('WebSocket endpoint', () => {
     expect(healthy.readyState).toBe(WebSocket.OPEN);
   });
 
+  test('listens on the HTTP server when registerWebSocket() returns no endpoint', async () => {
+    endpoint?.close();
+    const registerWebSocket = jest.fn(() => undefined);
+    endpoint = openWsEndpoint({ pluginId: 'cam', path: '/ws', registerWebSocket, server, getSecurityStrategy: () => undefined, onConnection: () => undefined });
+    expect(registerWebSocket).toHaveBeenCalledWith('/ws');
+    await expect(connect()).resolves.toBeInstanceOf(WebSocket);
+  });
+
   test('reports when the server offers no way to connect', () => {
     expect(openWsEndpoint({ pluginId: 'cam', path: '/ws', getSecurityStrategy: () => undefined, onConnection: () => undefined })).toBeNull();
   });

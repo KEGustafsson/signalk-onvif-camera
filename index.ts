@@ -117,7 +117,7 @@ interface PluginApp {
   savePluginOptions?(configuration: UnknownRecord, callback: (error?: Error | null) => void): void;
   handleMessage?(pluginId: string, delta: UnknownRecord): void;
   registerPutHandler?(context: string, path: string, handler: PutHandler, source?: string): void;
-  registerWebSocket?(path: string): PluginWebSocketServerLike;
+  registerWebSocket?(path: string): PluginWebSocketServerLike | undefined;
   securityStrategy?: SecurityStrategyLike;
   server?: UpgradeServerLike | null;
 }

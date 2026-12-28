@@ -69,3 +69,4 @@
   - The plugin no longer writes to its installation directory
   - Include the app icon in builds from the repository
   - Update the development tools
+- v1.4.1: start also on servers whose `registerWebSocket()` returns no endpoint. Version 1.4.0 works on real Signal K servers, but failed on the test server of the Signal K plugin registry
