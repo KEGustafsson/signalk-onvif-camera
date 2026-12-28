@@ -186,6 +186,21 @@ describe('signalk-onvif-camera plugin', () => {
       const p = createPlugin(appFunctionServer);
       expect(() => p.start(baseOptions)).not.toThrow();
     });
+
+    test('starts, also repeatedly, when methods unknown to the server exist but return nothing', () => {
+      // This is how the test server of the Signal K plugin registry behaves.
+      const appRegistry = new Proxy({ debug: jest.fn(), setPluginStatus: jest.fn() } as unknown as MockApp, {
+        get: (target, name) => (name in target ? Reflect.get(target, name) : () => undefined)
+      });
+      jest.resetModules();
+      const createPlugin = require('../index') as CreatePlugin;
+      const p = createPlugin(appRegistry);
+      [baseOptions, {}].forEach((options) => {
+        p.start(options);
+        expect(appRegistry.setPluginStatus).toHaveBeenLastCalledWith('No cameras found yet');
+        p.stop();
+      });
+    });
   });
 
   // ── plugin.stop() ───────────────────────────────────────────────────────────

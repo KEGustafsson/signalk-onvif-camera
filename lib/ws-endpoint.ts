@@ -36,8 +36,8 @@ export interface WsEndpointOptions {
   pluginId: string;
   /** Endpoint path below /plugins/<pluginId>. */
   path: string;
-  registerWebSocket?(path: string): PluginWebSocketServerLike;
-  /** Used only when the server does not provide registerWebSocket(). */
+  registerWebSocket?(path: string): PluginWebSocketServerLike | undefined;
+  /** Used only when registerWebSocket() is missing or returns no endpoint. */
   server?: UpgradeServerLike;
   getSecurityStrategy(): SecurityStrategyLike | undefined;
   onConnection(socket: WsSocket, request: IncomingMessage): void;
@@ -59,6 +59,33 @@ function rejectUpgrade(socket: Duplex, status: string, body: string): void {
     `HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Type: text/plain\r\n`
     + `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
   );
+}
+
+/**
+ * Passes on the upgrade requests for the endpoint. Returns a function that ends
+ * this, or null when the host offers no way to receive them.
+ */
+function listenForUpgrades(options: WsEndpointOptions, onUpgrade: UpgradeListener): (() => void) | null {
+  // The test server of the plugin registry answers any method it does not know
+  // with undefined. The plugin has to start there, too.
+  const endpoint = options.registerWebSocket?.(options.path);
+  if (typeof endpoint?.on === 'function') {
+    endpoint.on('upgrade', onUpgrade);
+    return () => endpoint.close();
+  }
+  const { server } = options;
+  if (!server) {
+    return null;
+  }
+  const pathname = `/plugins/${options.pluginId}${options.path}`;
+  const onServerUpgrade: UpgradeListener = (request, socket, head) => {
+    // Upgrades for other paths belong to Signal K itself or to other plugins.
+    if ((request.url ?? '').split('?')[0] === pathname) {
+      onUpgrade(request, socket, head);
+    }
+  };
+  server.on('upgrade', onServerUpgrade);
+  return () => server.removeListener('upgrade', onServerUpgrade);
 }
 
 /**
@@ -100,6 +127,11 @@ export function openWsEndpoint(options: WsEndpointOptions): WsEndpoint | null {
     });
   };
 
+  const stopListening = listenForUpgrades(options, onUpgrade);
+  if (!stopListening) {
+    return null;
+  }
+
   // Drops connections whose peer has silently gone away, and those whose user
   // has been removed or whose token has expired since they connected.
   const superviseTimer = setInterval(() => {
@@ -118,31 +150,10 @@ export function openWsEndpoint(options: WsEndpointOptions): WsEndpoint | null {
   }, config.websocket.pingInterval);
   superviseTimer.unref();
 
-  let detach: () => void;
-  if (options.registerWebSocket) {
-    const endpoint = options.registerWebSocket(options.path);
-    endpoint.on('upgrade', onUpgrade);
-    detach = () => endpoint.close();
-  } else if (options.server) {
-    const { server } = options;
-    const pathname = `/plugins/${options.pluginId}${options.path}`;
-    const onServerUpgrade: UpgradeListener = (request, socket, head) => {
-      // Upgrades for other paths belong to Signal K itself or to other plugins.
-      if ((request.url ?? '').split('?')[0] === pathname) {
-        onUpgrade(request, socket, head);
-      }
-    };
-    server.on('upgrade', onServerUpgrade);
-    detach = () => server.removeListener('upgrade', onServerUpgrade);
-  } else {
-    clearInterval(superviseTimer);
-    return null;
-  }
-
   return {
     close(): void {
       clearInterval(superviseTimer);
-      detach();
+      stopListening();
       const closing = Array.from(clients.keys());
       closing.forEach((client) => client.close(GOING_AWAY, 'Plugin stopped'));
       // Do not wait for peers that never complete the closing handshake.
