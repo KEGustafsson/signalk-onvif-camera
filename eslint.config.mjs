@@ -14,7 +14,6 @@ export default defineConfig(
       '@stylistic/comma-dangle': ['error', 'never'],
       '@stylistic/eol-last': ['error', 'always'],
       '@stylistic/indent': ['error', 2, { SwitchCase: 1 }],
-      '@stylistic/linebreak-style': ['error', 'unix'],
       '@stylistic/list-style': ['error', { overrides: { '{}': { singleLine: { spacing: 'always' } }, '[]': 'off', '()': 'off', '<>': 'off' } }],
       '@stylistic/no-trailing-spaces': 'error',
       '@stylistic/quotes': ['error', 'single', { avoidEscape: true, allowTemplateLiterals: 'always' }],

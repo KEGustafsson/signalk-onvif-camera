@@ -1,0 +1,2 @@
+# Git on Windows would otherwise check out all files with CRLF line endings.
+* text=auto eol=lf
